@@ -125,16 +125,16 @@ def _emf_bbox(outer: Poly, hole: Poly) -> Tuple[float, float, float, float]:
 
 def _fix_left_chevron_inclination(hole: Poly) -> Poly:
     """
-    Fig. S2 left nested chevrons / triangles must point left with both edges
-    properly inclined. The EMF tracing left one edge of each tip nearly
-    horizontal (~0–8°); mirror the steep edge (~55–65°) so each tip is a
-    real V, not a flat-backed triangle.
+    Only the leftmost pair of nested tip triangles need re-inclination.
+    EMF tracing left one edge of each outer tip nearly horizontal (~0–8°);
+    mirror the steep edge so those two tips are real Vs. Leave the inner
+    left tips (4/10) untouched — their EMF geometry is correct.
     """
     if len(hole) < 15:
         return hole
     h = [list(p) for p in hole]
-    # (tip, flat_neighbor, steep_neighbor)
-    for tip_i, flat_i, steep_i in ((1, 2, 0), (13, 12, 14), (4, 5, 3), (10, 9, 11)):
+    # (tip, flat_neighbor, steep_neighbor) — outermost left tips only
+    for tip_i, flat_i, steep_i in ((1, 2, 0), (13, 12, 14)):
         tip = h[tip_i]
         steep = h[steep_i]
         ang = math.atan2(steep[1] - tip[1], steep[0] - tip[0])
