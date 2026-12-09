@@ -1,55 +1,44 @@
 #!/usr/bin/env python3
 """
-Graphene ballistic diode (Tesla-valve / funnel) mask generator for Heidelberg
-uMLA / MLA 150, extending kinetic_design_automator layer conventions.
+Graphene ballistic diode mask generator for Heidelberg uMLA / MLA 150.
 
-Layer map (matches kinetic_design_automator):
-  1  — alignment / fiducial etch (crosshairs, triangles)
-  2  — metal (Cr/Au contacts, pads, bus)
-  3  — reserved crosshair overlay (optional)
-  4  — chip border
- 12  — plasma / graphene etch (diode channel keep-out = brightfield inverse handled in process notes)
- 15  — graphene / stack outline (transfer target window)
- 16  — graphene channel keep (device body after etch)
+Geometry follows Supplementary Fig. S2 of Nguyen et al., Nano Energy 136 (2025)
+110687 (mmc1.docx): a single BN/Gr/BN Tesla-comb / diamond-aperture device with
+**12 sawtooth teeth on four arms**, left/right anchors — NOT a 4×3 array of
+separate diodes and NOT a linear funnel chain.
 
-Paper CDs (Nguyen et al., Nano Energy 2025; Nguyen et al., npj 2D Mater. 2021):
-  neck ~150–175 nm, channel ~2 µm, L ~6 µm, taper ~30°, BN/Gr/BN on Si/SiO2.
-uMLA target: min feature 2.0 µm — neck must be relaxed; true paper neck needs e-beam.
+SI Table S2 (Device #1 typical): neck 150 nm, channel width 900 nm, 2 diodes/channel.
+Best Device #5: 4 diodes/channel, neck 100 nm, channel 600 nm.
+SI text: four channels in a bridge configuration; λ_MFP ~ 0.8 µm.
+
+Layer map (kinetic_design_automator conventions):
+  1 align, 2 metal, 3 crosshairs, 4 border,
+  12 plasma etch, 15 stack outline, 16 graphene keep.
 """
 
 from __future__ import annotations
 
-import copy
 import json
 import math
 import os
+import struct
 import sys
-from dataclasses import asdict, dataclass, field
-from typing import Iterable, List, Sequence, Tuple
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import List, Sequence, Tuple
 
 try:
     import klayout.db as pya
 except ImportError:  # pragma: no cover
     import pya  # type: ignore
 
-# Reuse automator helpers when available (same process as main.py).
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 try:
-    from kinetic_design_automator import (
-        GLOBAL_PARAMS,
-        create_text,
-        get_dbu_converter,
-    )
+    from kinetic_design_automator import create_text, get_dbu_converter
 except ImportError:  # pragma: no cover
-    GLOBAL_PARAMS = {"dbu_um": 0.001}
-
     def get_dbu_converter(layout):
         dbu = layout.dbu
-
-        def tod(um):
-            return int(round(float(um) / dbu))
-
-        return tod
+        return lambda um: int(round(float(um) / dbu))
 
     def create_text(*args, **kwargs):
         return None
@@ -58,258 +47,191 @@ except ImportError:  # pragma: no cover
 Point = Tuple[float, float]
 Poly = List[Point]
 
+# Canonical EMF outline extracted from SI Fig. S2 (image2.emf EMR_POLYGON16).
+# Split into outer rim + diamond aperture hole (even-odd).
+_SI_EMF_OUTER: Poly = [
+    (1509, 2810), (600, 2810), (600, 1931), (4906, 1447), (3010, 613),
+    (3010, -8), (4845, -8), (6028, 1780), (5831, 947), (6376, 1159),
+    (7089, 2219), (6922, 1386), (7453, 1628), (8181, 2673), (8181, 1507),
+    (9560, 1507), (9560, 4112), (8181, 4112), (8181, 2916), (7423, 4067),
+    (6907, 4279), (7059, 3416), (6407, 4476), (5891, 4733), (6028, 3840),
+    (4800, 5672), (3101, 5672), (3101, 4976), (4936, 4173), (584, 3719),
+    (615, 2810),
+]
+_SI_EMF_HOLE: Poly = [
+    (2647, 3794), (2207, 3007), (2768, 3082), (3769, 3931), (3374, 3158),
+    (3981, 3234), (5044, 4132), (8135, 2795), (5042, 1492), (3890, 2386),
+    (3435, 2446), (3784, 1719), (2768, 2537), (2192, 2567), (2647, 1901),
+]
+
 
 @dataclass
-class DiodeGeometry:
-    """One Tesla-funnel diode stage chain (µm)."""
-
+class CombGeometry:
     name: str
     neck_um: float
     channel_um: float
-    stage_length_um: float
-    n_stages: int = 3
-    taper_deg: float = 30.0
-    lead_width_um: float = 10.0
-    lead_length_um: float = 40.0
-    min_feature_um: float = 2.0
+    min_feature_um: float
+    n_teeth: int = 12
+    n_arms: int = 4
+    diodes_per_channel: int = 2
     notes: str = ""
 
-    @property
-    def total_channel_length_um(self) -> float:
-        return self.n_stages * self.stage_length_um + 2 * self.lead_length_um
+
+PAPER_COMB = CombGeometry(
+    name="paper_si_figS2",
+    neck_um=0.150,
+    channel_um=0.900,
+    n_teeth=12,
+    n_arms=4,
+    diodes_per_channel=2,
+    min_feature_um=0.150,
+    notes="SI Table S2 Device #1; Fig S2 diamond/comb outline from mmc1 image2.emf.",
+)
+
+UMLA_COMB = CombGeometry(
+    name="umla_relaxed_comb",
+    neck_um=2.0,
+    channel_um=12.0,  # 900 nm × (2.0/0.15)
+    n_teeth=12,
+    n_arms=4,
+    diodes_per_channel=2,
+    min_feature_um=2.0,
+    notes="Uniform scale of SI Fig S2 so min keep width ≥ 2 µm (uMLA).",
+)
 
 
 @dataclass
 class ChipParams:
-    boundary_um: float = 10000.0
+    boundary_um: float = 8000.0
     boundary_width_um: float = 1.0
     pad_um: float = 200.0
     bus_width_um: float = 20.0
     crosshair_length_um: float = 400.0
     crosshair_width_um: float = 10.0
     triangle_um: float = 200.0
-    device_pitch_x_um: float = 800.0
-    device_pitch_y_um: float = 600.0
-    array_nx: int = 4
-    array_ny: int = 3
     sample_name: str = "GD_uMLA"
     dbu_um: float = 0.001
 
 
-# Paper reference (e-beam) vs optical-relaxed (uMLA ≥ 2 µm).
-PAPER_DIODE = DiodeGeometry(
-    name="paper_ebeam",
-    neck_um=0.150,
-    channel_um=2.0,
-    stage_length_um=2.5,
-    n_stages=3,
-    taper_deg=30.0,
-    lead_width_um=2.0,
-    lead_length_um=6.0,
-    min_feature_um=0.150,
-    notes="Nguyen Nano Energy 2025 FESEM neck ~150 nm; 2021 Device D ~175 nm.",
-)
-
-UMLA_DIODE = DiodeGeometry(
-    name="umla_relaxed",
-    neck_um=2.0,
-    channel_um=10.0,
-    stage_length_um=20.0,
-    n_stages=3,
-    taper_deg=30.0,
-    lead_width_um=10.0,
-    lead_length_um=40.0,
-    min_feature_um=2.0,
-    notes="Scaled for Heidelberg uMLA/MLA150 min advertised feature ~2 µm.",
-)
+def _emf_bbox(outer: Poly, hole: Poly) -> Tuple[float, float, float, float]:
+    xs = [p[0] for p in outer + hole]
+    ys = [p[1] for p in outer + hole]
+    return min(xs), min(ys), max(xs), max(ys)
 
 
-def _funnel_stage_polygon(
-    x0: float,
-    y_center: float,
-    length: float,
-    wide: float,
-    neck: float,
-    forward_left_to_right: bool = True,
-) -> Poly:
-    """Asymmetric funnel: wide → neck (forward). Returns outer outline of graphene keep."""
-    half_w = wide / 2.0
-    half_n = neck / 2.0
-    # Straight bottom wall; tapered top wall (Tesla-inspired ratchet).
-    if forward_left_to_right:
-        return [
-            (x0, y_center - half_w),
-            (x0 + length, y_center - half_n),
-            (x0 + length, y_center + half_n),
-            (x0, y_center + half_w),
-        ]
-    return [
-        (x0, y_center - half_n),
-        (x0 + length, y_center - half_w),
-        (x0 + length, y_center + half_w),
-        (x0, y_center + half_n),
-    ]
-
-
-def build_tesla_channel_polygon(geo: DiodeGeometry, origin: Point = (0.0, 0.0)) -> Poly:
+def scale_si_polygons(target_min_width_um: float | None = None, nm_per_unit: float = 1.0) -> Tuple[Poly, Poly, dict]:
     """
-    Build a multi-stage Tesla-funnel graphene keep polygon.
+    Map SI EMF units → µm.
 
-    Forward direction is +x (left → right). Each stage funnels wide→neck, then
-    a short neck throat, then re-expands into the next stage pocket.
+    Default: 1 EMF unit = 1 nm → device ≈ 9.0 × 5.7 µm (schematic absolute size).
+    If target_min_width_um is set, uniformly scale so the keep min-width matches
+    (used for the uMLA-relaxed mask where min feature must be ≥ 2 µm).
+
+    Note: SI Table S2 necks (100–250 nm) are smaller than the schematic's drawn
+    min keep (~1.5 µm at 1 nm/unit); the EMF is topology-faithful, not a metrology
+    tracing of the FESEM neck.
     """
-    ox, oy = origin
-    pts_bottom: List[Point] = []
-    pts_top: List[Point] = []
+    emf_min_um_at_1nm = 1.466
+    um_per_unit = nm_per_unit * 1e-3
+    if target_min_width_um is not None:
+        um_per_unit *= target_min_width_um / emf_min_um_at_1nm
 
-    x = ox
-    # Left lead
-    half_lead = geo.lead_width_um / 2.0
-    half_ch = geo.channel_um / 2.0
-    half_neck = geo.neck_um / 2.0
-    pts_bottom.append((x, oy - half_lead))
-    pts_top.append((x, oy + half_lead))
-    x += geo.lead_length_um
-    pts_bottom.append((x, oy - half_ch))
-    pts_top.append((x, oy + half_ch))
+    minx, miny, maxx, maxy = _emf_bbox(_SI_EMF_OUTER, _SI_EMF_HOLE)
+    cx, cy = 0.5 * (minx + maxx), 0.5 * (miny + maxy)
 
-    stage = geo.stage_length_um
-    throat = max(geo.neck_um, geo.min_feature_um)  # axial throat length
-    for _ in range(geo.n_stages):
-        # Taper wide → neck
-        x_mid = x + stage * 0.75
-        x_end = x + stage
-        pts_bottom.append((x_mid, oy - half_neck))
-        pts_top.append((x_mid, oy + half_ch * 0.15))  # sharp reverse pocket
-        # Tesla side-loop island is a cutout; keep outer wall with reverse tooth
-        pts_bottom.append((x_end, oy - half_neck))
-        pts_top.append((x_end, oy + half_neck))
-        # Throat
-        x_th = x_end + throat
-        pts_bottom.append((x_th, oy - half_neck))
-        pts_top.append((x_th, oy + half_neck))
-        # Re-expand for next stage
-        x = x_th + stage * 0.1
-        pts_bottom.append((x, oy - half_ch))
-        pts_top.append((x, oy + half_ch))
+    def conv(pts: Poly) -> Poly:
+        return [((x - cx) * um_per_unit, -(y - cy) * um_per_unit) for x, y in pts]
 
-    # Right lead
-    x_r = x + geo.lead_length_um
-    pts_bottom.append((x_r, oy - half_lead))
-    pts_top.append((x_r, oy + half_lead))
-
-    outline = pts_bottom + list(reversed(pts_top))
-    return outline
+    outer, hole = conv(_SI_EMF_OUTER), conv(_SI_EMF_HOLE)
+    meta = {
+        "um_per_emf_unit": um_per_unit,
+        "target_min_width_um": target_min_width_um,
+        "nm_per_emf_unit_base": nm_per_unit,
+        "emf_bbox_units": [minx, miny, maxx, maxy],
+        "length_um": (maxx - minx) * um_per_unit,
+        "height_um": (maxy - miny) * um_per_unit,
+        "n_teeth": 12,
+        "n_arms": 4,
+        "si_table_neck_um": 0.150,
+        "si_table_channel_um": 0.900,
+    }
+    return outer, hole, meta
 
 
-def build_tesla_island_polygons(geo: DiodeGeometry, origin: Point = (0.0, 0.0)) -> List[Poly]:
-    """Triangular reverse-flow islands (plasma etch remove) inside each stage."""
-    ox, oy = origin
-    islands: List[Poly] = []
-    x = ox + geo.lead_length_um
-    half_ch = geo.channel_um / 2.0
-    half_neck = geo.neck_um / 2.0
-    stage = geo.stage_length_um
-    throat = max(geo.neck_um, geo.min_feature_um)
-    tip_clearance = max(geo.neck_um, geo.min_feature_um)
-
-    for _ in range(geo.n_stages):
-        # Island sits against top wall, tip points toward neck (blocks reverse).
-        x0 = x + stage * 0.15
-        x1 = x + stage * 0.72
-        tip_x = x + stage * 0.78
-        tip_y = oy + half_neck + tip_clearance
-        base_y = oy + half_ch
-        # Ensure island features ≥ min_feature
-        if (base_y - tip_y) < geo.min_feature_um:
-            tip_y = base_y - geo.min_feature_um
-        if (x1 - x0) < geo.min_feature_um:
-            x1 = x0 + geo.min_feature_um
-        islands.append(
-            [
-                (x0, base_y),
-                (x1, base_y),
-                (tip_x, tip_y),
-            ]
-        )
-        x = x + stage + throat + stage * 0.1
-    return islands
-
-
-def _poly_to_region(layout, poly: Poly, tod) -> "pya.Region":
-    pts = [pya.Point(tod(x), tod(y)) for x, y in poly]
-    sp = pya.SimplePolygon(pts)
-    return pya.Region(sp)
-
-
-def _insert_poly(cell, layer, poly: Poly, tod) -> None:
-    pts = [pya.Point(tod(x), tod(y)) for x, y in poly]
-    cell.shapes(layer).insert(pya.SimplePolygon(pts))
-
-
-def _insert_box(cell, layer, x0, y0, x1, y1, tod) -> None:
-    cell.shapes(layer).insert(pya.Box(tod(x0), tod(y0), tod(x1), tod(y1)))
-
-
-def _crosshair(cell, layer, cx, cy, length, width, tod) -> None:
-    half_l, half_w = length / 2.0, width / 2.0
-    _insert_box(cell, layer, cx - half_l, cy - half_w, cx + half_l, cy + half_w, tod)
-    _insert_box(cell, layer, cx - half_w, cy - half_l, cx + half_w, cy + half_l, tod)
-
-
-def feasibility_report(paper: DiodeGeometry, optical: DiodeGeometry, umla_min_um: float = 2.0) -> dict:
-    lambda_mfp_um = 0.7  # Nguyen 2021 estimate for high-μ encapsulated graphene
-    paper_ok_optical = paper.neck_um >= umla_min_um
+def feasibility_report(paper: CombGeometry, optical: CombGeometry, umla_min_um: float = 2.0) -> dict:
+    lambda_mfp_um = 0.8  # SI §6
+    paper_ok = paper.neck_um >= umla_min_um
     optical_ballistic = optical.neck_um <= lambda_mfp_um
-    verdict = "NO"
-    detail = (
-        f"Paper neck {paper.neck_um*1000:.0f} nm << uMLA min {umla_min_um} µm; "
-        f"ballistic diode requires d_neck ≲ λ_MFP (~{lambda_mfp_um} µm)."
-    )
-    if paper_ok_optical and optical_ballistic:
-        verdict = "YES"
-        detail = "All critical CDs clear uMLA min feature and ballistic criterion."
+    if paper_ok and optical_ballistic:
+        verdict, detail = "YES", "All CDs clear uMLA min feature and ballistic criterion."
     elif optical.neck_um >= umla_min_um:
         verdict = "CONDITIONAL"
         detail = (
-            "Chip-scale layers (alignment, pads, transfer window, coarse leads) and a "
-            f"relaxed {optical.neck_um} µm neck are uMLA-printable, but paper-equivalent "
-            f"ballistic rectification still needs e-beam for ~{paper.neck_um*1000:.0f} nm necks "
-            f"(λ_MFP ~{lambda_mfp_um} µm)."
+            "SI Fig S2 diamond/comb topology can be printed optically if neck/channel "
+            f"are relaxed to ≥{umla_min_um} µm, but paper necks ({paper.neck_um*1000:.0f}–250 nm, "
+            f"channel {paper.channel_um*1000:.0f} nm, λ_MFP ~{lambda_mfp_um} µm) still need e-beam."
         )
+    else:
+        verdict, detail = "NO", "Critical CDs below uMLA min feature."
     return {
         "verdict": verdict,
         "umla_min_feature_um": umla_min_um,
         "lambda_mfp_um": lambda_mfp_um,
         "paper_neck_um": paper.neck_um,
+        "paper_channel_um": paper.channel_um,
         "optical_neck_um": optical.neck_um,
-        "paper_printable_on_umla": paper_ok_optical,
+        "optical_channel_um": optical.channel_um,
+        "paper_printable_on_umla": paper_ok,
         "optical_meets_ballistic_criterion": optical_ballistic,
+        "geometry": "SI Fig S2 Tesla-comb / diamond aperture — 12 teeth on 4 arms",
         "detail": detail,
         "needs_ebeam": [
-            "Graphene/hBN channel etch at paper neck (~150–175 nm)",
-            "Any Tesla island tip/gap intended to stay ≲ λ_MFP (~0.7 µm)",
-            "Optional: fine edge definition for specular scattering",
+            "Graphene/hBN comb etch at SI necks (100–250 nm; Device #1 = 150 nm)",
+            "Channel widths 600–1500 nm (all < 2 µm)",
+            "Tooth tip gaps / diamond aperture features ≲ λ_MFP (~0.8 µm)",
         ],
         "umla_ok": [
-            "Global / quadrant alignment crosshairs (400×10 µm)",
-            "Cr/Au probe pads (200×200 µm) and ≥10 µm buslines",
-            "Graphene transfer / stack outline window",
-            f"Relaxed optical diode body with min feature ≥ {umla_min_um} µm",
+            "Alignment crosshairs (400×10 µm)",
+            "Cr/Au pads (200 µm) and ≥10 µm buslines",
+            "Stack transfer window around the comb",
+            f"Relaxed optical comb with min feature ≥ {umla_min_um} µm",
         ],
     }
+
+
+def _poly_to_region(poly: Poly, tod) -> "pya.Region":
+    pts = [pya.Point(tod(x), tod(y)) for x, y in poly]
+    return pya.Region(pya.SimplePolygon(pts))
+
+
+def _insert_box(cell, layer, x0, y0, x1, y1, tod) -> None:
+    cell.shapes(layer).insert(pya.Box(tod(min(x0, x1)), tod(min(y0, y1)), tod(max(x0, x1)), tod(max(y0, y1))))
+
+
+def _crosshair(cell, layer, cx, cy, length, width, tod) -> None:
+    hl, hw = length / 2.0, width / 2.0
+    _insert_box(cell, layer, cx - hl, cy - hw, cx + hl, cy + hw, tod)
+    _insert_box(cell, layer, cx - hw, cy - hl, cx + hw, cy + hl, tod)
+
+
+def _comb_keep_region(outer: Poly, hole: Poly, tod) -> "pya.Region":
+    return (_poly_to_region(outer, tod) - _poly_to_region(hole, tod)).merged()
 
 
 def create_diode_chip(
     output_dir: str,
     chip: ChipParams | None = None,
-    optical: DiodeGeometry | None = None,
-    paper: DiodeGeometry | None = None,
+    optical: CombGeometry | None = None,
+    paper: CombGeometry | None = None,
 ) -> dict:
     chip = chip or ChipParams()
-    optical = optical or UMLA_DIODE
-    paper = paper or PAPER_DIODE
+    optical = optical or UMLA_COMB
+    paper = paper or PAPER_COMB
     os.makedirs(output_dir, exist_ok=True)
+
+    # Optical: force min keep ≥ uMLA min feature. Paper: schematic 1 nm/unit.
+    opt_outer, opt_hole, opt_meta = scale_si_polygons(target_min_width_um=optical.min_feature_um)
+    pap_outer, pap_hole, pap_meta = scale_si_polygons(target_min_width_um=None, nm_per_unit=1.0)
 
     layout = pya.Layout()
     layout.dbu = chip.dbu_um
@@ -326,166 +248,103 @@ def create_diode_chip(
     }
 
     top = layout.create_cell("TOP_DIODE_CHIP")
-    device_cell = layout.create_cell("DIODE_UMLA")
-    paper_cell = layout.create_cell("DIODE_PAPER_REF")
+    comb = layout.create_cell("COMB_UMLA_SI")
+    paper_cell = layout.create_cell("COMB_PAPER_REF")
 
-    # --- Optical device cell ---
-    channel = build_tesla_channel_polygon(optical, (0.0, 0.0))
-    islands = build_tesla_island_polygons(optical, (0.0, 0.0))
-    keep = _poly_to_region(layout, channel, tod)
-    for isl in islands:
-        keep -= _poly_to_region(layout, isl, tod)
-    keep.merge()
-    device_cell.shapes(layers["graphene_keep"]).insert(keep)
-    # Plasma etch = bounding box minus keep (positive resist open-field etch mask)
+    keep = _comb_keep_region(opt_outer, opt_hole, tod)
+    comb.shapes(layers["graphene_keep"]).insert(keep)
     bb = keep.bbox()
-    pad = tod(5.0)
-    etch_box = pya.Region(bb.enlarged(pad))
-    plasma = etch_box - keep
+    plasma = pya.Region(bb.enlarged(tod(8.0))) - keep
     plasma.merge()
-    device_cell.shapes(layers["plasma"]).insert(plasma)
+    comb.shapes(layers["plasma"]).insert(plasma)
 
-    # Metal leads overlapping channel ends
-    x_max = max(p[0] for p in channel)
-    y0 = -optical.lead_width_um / 2.0
-    y1 = optical.lead_width_um / 2.0
-    _insert_box(device_cell, layers["metal"], -5.0, y0, 15.0, y1, tod)
-    _insert_box(device_cell, layers["metal"], x_max - 15.0, y0, x_max + 5.0, y1, tod)
-
-    # --- Paper reference cell (for comparison; not for uMLA write) ---
-    pchan = build_tesla_channel_polygon(paper, (0.0, 0.0))
-    pislands = build_tesla_island_polygons(paper, (0.0, 0.0))
-    pkeep = _poly_to_region(layout, pchan, tod)
-    for isl in pislands:
-        pkeep -= _poly_to_region(layout, isl, tod)
-    pkeep.merge()
+    pkeep = _comb_keep_region(pap_outer, pap_hole, tod)
     paper_cell.shapes(layers["graphene_keep"]).insert(pkeep)
 
-    # Chip frame + alignment
+    # Chip frame
     half = chip.boundary_um / 2.0
-    pts = [
-        pya.Point(tod(-half), tod(-half)),
-        pya.Point(tod(half), tod(-half)),
-        pya.Point(tod(half), tod(half)),
-        pya.Point(tod(-half), tod(half)),
+    border_pts = [
+        pya.Point(tod(-half), tod(-half)), pya.Point(tod(half), tod(-half)),
+        pya.Point(tod(half), tod(half)), pya.Point(tod(-half), tod(half)),
         pya.Point(tod(-half), tod(-half)),
     ]
-    top.shapes(layers["border"]).insert(pya.Path(pts, tod(chip.boundary_width_um)))
+    top.shapes(layers["border"]).insert(pya.Path(border_pts, tod(chip.boundary_width_um)))
 
-    # Corner crosshairs (layer 1 + 3), matching automator style
-    ch_off = half - 800.0
-    for cx, cy in [
-        (-ch_off, ch_off),
-        (ch_off, ch_off),
-        (-ch_off, -ch_off),
-        (ch_off, -ch_off),
-    ]:
+    ch_off = half - 700.0
+    for cx, cy in [(-ch_off, ch_off), (ch_off, ch_off), (-ch_off, -ch_off), (ch_off, -ch_off)]:
         _crosshair(top, layers["align"], cx, cy, chip.crosshair_length_um, chip.crosshair_width_um, tod)
         _crosshair(top, layers["crosshairs"], cx, cy, chip.crosshair_length_um, chip.crosshair_width_um, tod)
 
-    # Central alignment triangle on layer 1
-    tip = pya.Point(tod(0), tod(-half + 500.0))
+    tip = pya.Point(tod(0), tod(-half + 450.0))
     base_y = tip.y + tod(chip.triangle_um)
-    tri = pya.SimplePolygon(
-        [
-            tip,
-            pya.Point(tod(-chip.triangle_um / 2.0), base_y),
-            pya.Point(tod(chip.triangle_um / 2.0), base_y),
-        ]
-    )
-    top.shapes(layers["align"]).insert(tri)
+    top.shapes(layers["align"]).insert(pya.SimplePolygon([
+        tip, pya.Point(tod(-chip.triangle_um / 2), base_y), pya.Point(tod(chip.triangle_um / 2), base_y),
+    ]))
 
-    # Device array + pads
-    total_w = (chip.array_nx - 1) * chip.device_pitch_x_um
-    total_h = (chip.array_ny - 1) * chip.device_pitch_y_um
-    x0 = -total_w / 2.0
-    y0 = -total_h / 2.0
-    device_origins = []
-    for iy in range(chip.array_ny):
-        for ix in range(chip.array_nx):
-            dx = x0 + ix * chip.device_pitch_x_um
-            dy = y0 + iy * chip.device_pitch_y_um
-            top.insert(pya.CellInstArray(device_cell.cell_index(), pya.Trans(tod(dx), tod(dy))))
-            device_origins.append((dx, dy))
+    # Place single optical comb at origin
+    top.insert(pya.CellInstArray(comb.cell_index(), pya.Trans(0, 0)))
 
-            # Stack outline window around each device
-            win = 180.0
-            _insert_box(top, layers["stack_outline"], dx - 20, dy - win / 2, dx + 160, dy + win / 2, tod)
+    # Stack / transfer window
+    ox = [p[0] for p in opt_outer]
+    oy = [p[1] for p in opt_outer]
+    pad_m = 15.0
+    _insert_box(top, layers["stack_outline"], min(ox) - pad_m, min(oy) - pad_m,
+                max(ox) + pad_m, max(oy) + pad_m, tod)
 
-            # Probe pads left/right
-            pad = chip.pad_um
-            bus = chip.bus_width_um
-            left_pad_x = dx - 220.0
-            right_pad_x = dx + 280.0
-            _insert_box(top, layers["metal"], left_pad_x - pad, dy - pad / 2, left_pad_x, dy + pad / 2, tod)
-            _insert_box(top, layers["metal"], right_pad_x, dy - pad / 2, right_pad_x + pad, dy + pad / 2, tod)
-            # Bus to device leads
-            _insert_box(top, layers["metal"], left_pad_x, dy - bus / 2, dx + 10, dy + bus / 2, tod)
-            _insert_box(top, layers["metal"], dx + 100, dy - bus / 2, right_pad_x, dy + bus / 2, tod)
+    # Metal: left dual anchors + right output pad + bus (SI measurement topology)
+    pad = chip.pad_um
+    left_x = min(ox) - 80.0
+    right_x = max(ox) + 80.0
+    # Two input pads (bridge / dual left arms) — SI Fig measurement style
+    _insert_box(top, layers["metal"], left_x - pad, 40.0, left_x, 40.0 + pad, tod)
+    _insert_box(top, layers["metal"], left_x - pad, -40.0 - pad, left_x, -40.0, tod)
+    _insert_box(top, layers["metal"], right_x, -pad / 2, right_x + pad, pad / 2, tod)
+    # Bus stubs to comb anchors
+    _insert_box(top, layers["metal"], left_x, 40.0 + pad / 2 - chip.bus_width_um / 2,
+                min(ox) + 5, 40.0 + pad / 2 + chip.bus_width_um / 2, tod)
+    _insert_box(top, layers["metal"], left_x, -40.0 - pad / 2 - chip.bus_width_um / 2,
+                min(ox) + 5, -40.0 - pad / 2 + chip.bus_width_um / 2, tod)
+    _insert_box(top, layers["metal"], max(ox) - 5, -chip.bus_width_um / 2,
+                right_x, chip.bus_width_um / 2, tod)
 
-    # Place one paper-scale reference in a labeled corner (for e-beam overlay field)
-    top.insert(
-        pya.CellInstArray(
-            paper_cell.cell_index(),
-            pya.Trans(tod(-half + 1200.0), tod(half - 1200.0)),
-        )
-    )
-    create_text(
-        -half + 1200.0,
-        half - 1050.0,
-        "EBEAM_REF",
-        top,
-        layers["align"],
-        80.0,
-        anchor="bottom-center",
-        use_klayout_font=True,
-        text_width=40.0,
-    )
-    create_text(
-        0.0,
-        half - 300.0,
-        chip.sample_name,
-        top,
-        layers["align"],
-        200.0,
-        anchor="top-center",
-        use_klayout_font=True,
-        text_width=100.0,
-    )
+    # Paper-scale e-beam reference in corner
+    top.insert(pya.CellInstArray(
+        paper_cell.cell_index(),
+        pya.Trans(tod(-half + 900.0), tod(half - 900.0)),
+    ))
+    create_text(-half + 900.0, half - 780.0, "EBEAM_SI_REF", top, layers["align"], 70.0,
+                anchor="bottom-center", use_klayout_font=True, text_width=35.0)
+    create_text(0.0, half - 280.0, chip.sample_name, top, layers["align"], 180.0,
+                anchor="top-center", use_klayout_font=True, text_width=90.0)
 
-    # Exports
     gds_path = os.path.join(output_dir, f"{chip.sample_name}_FULL.gds")
-    save_opts = pya.SaveLayoutOptions()
-    save_opts.gds2_write_timestamps = False
-    save_opts.gds2_lib_name = "GD_UMLA"
-    layout.write(gds_path, save_opts)
+    opts = pya.SaveLayoutOptions()
+    opts.gds2_write_timestamps = False
+    opts.gds2_lib_name = "GD_UMLA"
+    layout.write(gds_path, opts)
 
-    # Per-mask DXFs (automator-style single-layer exports)
     mask_exports = {}
     for mask_name, layer_num in [("ALIGN", 1), ("GOLD", 2), ("PLASMA", 12)]:
         lo = pya.Layout()
         lo.dbu = layout.dbu
-        # copy by re-reading is heavy; use layer copy
         lo_top = lo.create_cell("TOP")
         src_idx = None
         for li in layout.layer_indexes():
-            info = layout.get_info(li)
-            if int(info.layer) == layer_num:
+            if int(layout.get_info(li).layer) == layer_num:
                 src_idx = li
                 break
         if src_idx is None:
             continue
         dst = lo.layer(pya.LayerInfo(layer_num, 0, mask_name))
-        # Flatten from original into temporary then copy shapes via cell hierarchy walk
-        # Simpler: write full GDS then filter — instead insert from top recursively
+
         def copy_shapes(src_cell, dst_cell, dx=0, dy=0):
             for shape in src_cell.shapes(src_idx).each():
                 if shape.is_box():
-                    b = shape.box.moved(dx, dy)
-                    dst_cell.shapes(dst).insert(b)
-                elif shape.is_polygon() or shape.is_simple_polygon():
-                    poly = shape.simple_polygon.moved(dx, dy) if shape.is_simple_polygon() else shape.polygon.moved(dx, dy)
-                    dst_cell.shapes(dst).insert(poly)
+                    dst_cell.shapes(dst).insert(shape.box.moved(dx, dy))
+                elif shape.is_simple_polygon():
+                    dst_cell.shapes(dst).insert(shape.simple_polygon.moved(dx, dy))
+                elif shape.is_polygon():
+                    dst_cell.shapes(dst).insert(shape.polygon.moved(dx, dy))
                 elif shape.is_path():
                     dst_cell.shapes(dst).insert(shape.path.moved(dx, dy))
             for inst in src_cell.each_inst():
@@ -494,10 +353,10 @@ def create_diode_chip(
 
         copy_shapes(top, lo_top)
         dxf_path = os.path.join(output_dir, f"{chip.sample_name}_{mask_name}.dxf")
-        opts = pya.SaveLayoutOptions()
-        opts.format = "DXF"
-        opts.dxf_polygon_mode = 0
-        lo.write(dxf_path, opts)
+        o = pya.SaveLayoutOptions()
+        o.format = "DXF"
+        o.dxf_polygon_mode = 0
+        lo.write(dxf_path, o)
         mask_exports[mask_name] = dxf_path
 
     report = feasibility_report(paper, optical)
@@ -505,6 +364,8 @@ def create_diode_chip(
         "chip": asdict(chip),
         "optical_diode": asdict(optical),
         "paper_diode": asdict(paper),
+        "optical_scale_meta": opt_meta,
+        "paper_scale_meta": pap_meta,
         "feasibility": report,
         "layers": {
             "1": "align / fiducials",
@@ -513,212 +374,136 @@ def create_diode_chip(
             "4": "chip border",
             "12": "plasma graphene etch",
             "15": "BN/Gr/BN stack outline / transfer window",
-            "16": "graphene keep (channel body)",
+            "16": "graphene keep (SI Fig S2 comb)",
         },
         "process_flow": [
-            {
-                "step": 1,
-                "name": "Alignment marks",
-                "tool": "uMLA / MLA150",
-                "layer": 1,
-                "ok_at_2um": True,
-                "detail": "400×10 µm crosshairs + triangle on Si/SiO2 (300 nm oxide).",
-            },
-            {
-                "step": 2,
-                "name": "Optional coarse metal markers",
-                "tool": "uMLA",
-                "layer": 2,
-                "ok_at_2um": True,
-                "detail": "Optional; paper uses post-etch edge contacts only.",
-            },
-            {
-                "step": 3,
-                "name": "hBN / graphene / hBN dry transfer",
-                "tool": "transfer stage",
-                "layer": 15,
-                "ok_at_2um": True,
-                "detail": "Exfoliate + pickup (PVA/PMMA); Ar shielding for bubble-free stacks (paper).",
-            },
-            {
-                "step": 4,
-                "name": "Plasma etch diode geometry",
-                "tool": "uMLA (relaxed) or e-beam (paper)",
-                "layer": 12,
-                "ok_at_2um": "conditional",
-                "detail": (
-                    f"Paper neck {paper.neck_um*1000:.0f} nm → e-beam + RIE (SF6/Ar). "
-                    f"Optical mask uses neck {optical.neck_um} µm."
-                ),
-            },
-            {
-                "step": 5,
-                "name": "Vacuum edge clean / anneal",
-                "tool": "vacuum",
-                "layer": None,
-                "ok_at_2um": True,
-                "detail": "1e-5 Torr ~24 h to remove trapped molecules near etched edges.",
-            },
-            {
-                "step": 6,
-                "name": "Metal pads / 1D edge contacts",
-                "tool": "uMLA (pads) / e-beam optional for fine contacts",
-                "layer": 2,
-                "ok_at_2um": True,
-                "detail": "Cr/Au 5/60 nm lift-off; 200 µm bond pads are optical.",
-            },
-            {
-                "step": 7,
-                "name": "Wire bond / package",
-                "tool": "bonder",
-                "layer": None,
-                "ok_at_2um": True,
-                "detail": "Probe or wire-bond to pads; back-gate via Si substrate.",
-            },
+            {"step": 1, "name": "Alignment marks", "tool": "uMLA / MLA150", "layer": 1,
+             "ok_at_2um": True, "detail": "400×10 µm crosshairs + triangle on Si/SiO2."},
+            {"step": 2, "name": "Optional coarse metal markers", "tool": "uMLA", "layer": 2,
+             "ok_at_2um": True, "detail": "Optional; SI uses post-etch Cr/Au 5/50 nm edge contacts."},
+            {"step": 3, "name": "hBN / graphene / hBN dry transfer", "tool": "transfer stage", "layer": 15,
+             "ok_at_2um": True, "detail": "SI: hBN 8–10 nm; Ar shielding for bubble-free stacks."},
+            {"step": 4, "name": "Plasma etch SI Fig S2 comb", "tool": "uMLA (relaxed) or e-beam (paper)",
+             "layer": 12, "ok_at_2um": "conditional",
+             "detail": f"Paper neck {paper.neck_um*1000:.0f} nm / channel {paper.channel_um*1000:.0f} nm → e-beam + RIE. Optical min feature {optical.min_feature_um} µm."},
+            {"step": 5, "name": "Vacuum edge clean / anneal", "tool": "vacuum", "layer": None,
+             "ok_at_2um": True, "detail": "High vacuum (~1e-5 Torr) as in SI methods."},
+            {"step": 6, "name": "Metal pads / 1D edge contacts", "tool": "uMLA (pads) / e-beam optional",
+             "layer": 2, "ok_at_2um": True, "detail": "Cr/Au 5/50 nm (SI); dual left anchors + right output."},
+            {"step": 7, "name": "Wire bond / package", "tool": "bonder", "layer": None,
+             "ok_at_2um": True, "detail": "Bridge config: four channels; back-gate via Si."},
         ],
-        "artifacts": {
-            "gds": gds_path,
-            "masks": mask_exports,
-            "device_origins_um": device_origins,
-        },
+        "artifacts": {"gds": gds_path, "masks": mask_exports},
+        "comb_polygons_um": {"optical_outer": opt_outer, "optical_hole": opt_hole},
     }
 
     json_path = os.path.join(output_dir, f"{chip.sample_name}_design.json")
-    with open(json_path, "w") as f:
-        json.dump(meta, f, indent=2)
-    meta["artifacts"]["json"] = json_path
-
-    # SVG previews (chip + device)
     svg_chip = os.path.join(output_dir, f"{chip.sample_name}_chip.svg")
     svg_dev = os.path.join(output_dir, f"{chip.sample_name}_device.svg")
-    _write_chip_svg(svg_chip, chip, optical, device_origins, report)
-    _write_device_svg(svg_dev, optical, paper, report)
-    meta["artifacts"]["svg_chip"] = svg_chip
-    meta["artifacts"]["svg_device"] = svg_dev
+    _write_chip_svg(svg_chip, chip, opt_outer, opt_hole, report)
+    _write_device_svg(svg_dev, opt_outer, opt_hole, pap_outer, pap_hole, optical, paper, report)
+    meta["artifacts"].update({"json": json_path, "svg_chip": svg_chip, "svg_device": svg_dev})
     with open(json_path, "w") as f:
         json.dump(meta, f, indent=2)
     return meta
 
 
-def _write_chip_svg(path, chip: ChipParams, geo: DiodeGeometry, origins, report) -> None:
+def _poly_svg(poly: Poly, **attrs) -> str:
+    d = "M " + " L ".join(f"{x:.4f},{y:.4f}" for x, y in poly) + " Z"
+    a = " ".join(f'{k.replace("_", "-")}="{v}"' for k, v in attrs.items())
+    return f'<path d="{d}" {a} fill-rule="evenodd"/>'
+
+
+def _write_chip_svg(path, chip: ChipParams, outer: Poly, hole: Poly, report) -> None:
     S = chip.boundary_um
     margin = 200
     vb = f"{-S/2-margin} {-S/2-margin} {S+2*margin} {S+2*margin}"
+    # Build even-odd path: outer then hole
+    d_outer = "M " + " L ".join(f"{x:.3f},{y:.3f}" for x, y in outer) + " Z"
+    d_hole = "M " + " L ".join(f"{x:.3f},{y:.3f}" for x, y in hole) + " Z"
     parts = [
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{vb}" width="900" height="900">',
         "<style>text{font-family:ui-monospace,Menlo,Consolas,monospace;fill:#1a1a1a}</style>",
-        f'<rect x="{-S/2}" y="{-S/2}" width="{S}" height="{S}" fill="#f7f4ef" stroke="#222" stroke-width="8"/>',
-        f'<text x="0" y="{-S/2+280}" text-anchor="middle" font-size="180">{chip.sample_name}</text>',
-        f'<text x="0" y="{-S/2+480}" text-anchor="middle" font-size="90">uMLA field / chip view · verdict {report["verdict"]}</text>',
+        f'<rect x="{-S/2}" y="{-S/2}" width="{S}" height="{S}" fill="#eef3f6" stroke="#222" stroke-width="8"/>',
+        f'<text x="0" y="{-S/2+260}" text-anchor="middle" font-size="160">{chip.sample_name}</text>',
+        f'<text x="0" y="{-S/2+420}" text-anchor="middle" font-size="70">SI Fig S2 comb · 12 teeth / 4 arms · {report["verdict"]}</text>',
     ]
-    # crosshairs
-    ch_off = S / 2 - 800
+    ch_off = S / 2 - 700
     for cx, cy in [(-ch_off, ch_off), (ch_off, ch_off), (-ch_off, -ch_off), (ch_off, -ch_off)]:
         L, W = chip.crosshair_length_um, chip.crosshair_width_um
-        parts.append(f'<rect x="{cx-L/2}" y="{cy-W/2}" width="{L}" height="{W}" fill="#c45c26"/>')
-        parts.append(f'<rect x="{cx-W/2}" y="{cy-L/2}" width="{W}" height="{L}" fill="#c45c26"/>')
-    body_w = geo.lead_length_um * 2 + geo.n_stages * (geo.stage_length_um + geo.neck_um) + geo.n_stages * geo.stage_length_um * 0.1
-    body_h = max(geo.channel_um, 40.0)  # exaggerate height slightly for chip readability
-    for dx, dy in origins:
-        # stack / transfer window
-        parts.append(
-            f'<rect x="{dx-30}" y="{dy-110}" width="{body_w+60}" height="220" fill="#dfece4" stroke="#2f6f4e" stroke-width="5"/>'
-        )
-        # diode channel body (schematic)
-        parts.append(
-            f'<rect x="{dx}" y="{dy-body_h/2}" width="{body_w}" height="{body_h}" rx="8" fill="#2f6f8f" opacity="0.92"/>'
-        )
-        # neck notches for visual Tesla cue
-        for k in range(geo.n_stages):
-            nx = dx + geo.lead_length_um + k * (geo.stage_length_um + geo.neck_um + geo.stage_length_um * 0.1) + geo.stage_length_um * 0.7
-            parts.append(
-                f'<polygon points="{nx-8},{dy-body_h/2} {nx+12},{dy-body_h/2} {nx+4},{dy-geo.neck_um}" fill="#eef3f6"/>'
-            )
-        pad = chip.pad_um
-        parts.append(f'<rect x="{dx-220-pad}" y="{dy-pad/2}" width="{pad}" height="{pad}" fill="#c9a227"/>')
-        parts.append(f'<rect x="{dx+body_w+80}" y="{dy-pad/2}" width="{pad}" height="{pad}" fill="#c9a227"/>')
-        parts.append(
-            f'<rect x="{dx-220}" y="{dy-chip.bus_width_um/2}" width="{body_w+300}" height="{chip.bus_width_um}" fill="#c9a227"/>'
-        )
+        parts.append(f'<rect x="{cx-L/2}" y="{cy-W/2}" width="{L}" height="{W}" fill="#b33b1a"/>')
+        parts.append(f'<rect x="{cx-W/2}" y="{cy-L/2}" width="{W}" height="{L}" fill="#b33b1a"/>')
+    xs, ys = [p[0] for p in outer], [p[1] for p in outer]
     parts.append(
-        f'<text x="0" y="{S/2-200}" text-anchor="middle" font-size="70">10 mm field · 4×3 diode array · pads 200 µm · align 400×10 µm</text>'
+        f'<rect x="{min(xs)-15}" y="{min(ys)-15}" width="{max(xs)-min(xs)+30}" height="{max(ys)-min(ys)+30}" '
+        f'fill="#dfece4" stroke="#2f6f4e" stroke-width="4"/>'
+    )
+    parts.append(
+        f'<path d="{d_outer} {d_hole}" fill="#2f6f8f" fill-rule="evenodd" stroke="#0f2a38" stroke-width="1.2"/>'
+    )
+    pad = chip.pad_um
+    parts.append(f'<rect x="{min(xs)-80-pad}" y="40" width="{pad}" height="{pad}" fill="#c9a227"/>')
+    parts.append(f'<rect x="{min(xs)-80-pad}" y="{-40-pad}" width="{pad}" height="{pad}" fill="#c9a227"/>')
+    parts.append(f'<rect x="{max(xs)+80}" y="{-pad/2}" width="{pad}" height="{pad}" fill="#c9a227"/>')
+    parts.append(
+        f'<text x="0" y="{S/2-180}" text-anchor="middle" font-size="60">'
+        f'one comb device · dual left anchors · right output · not a 4×3 array</text>'
     )
     parts.append("</svg>")
-    with open(path, "w") as f:
-        f.write("\n".join(parts))
+    Path(path).write_text("\n".join(parts))
 
 
-def _poly_svg(poly: Poly, **attrs) -> str:
-    d = "M " + " L ".join(f"{x:.3f},{y:.3f}" for x, y in poly) + " Z"
-    a = " ".join(f'{k.replace("_", "-")}="{v}"' for k, v in attrs.items())
-    return f'<path d="{d}" {a}/>'
+def _write_device_svg(path, o_outer, o_hole, p_outer, p_hole, optical, paper, report) -> None:
+    xs = [p[0] for p in o_outer] + [p[0] for p in o_hole]
+    ys = [p[1] for p in o_outer] + [p[1] for p in o_hole]
+    minx, maxx, miny, maxy = min(xs) - 8, max(xs) + 8, min(ys) - 12, max(ys) + 12
+    w, h = maxx - minx, maxy - miny
+    # Paper panel magnified
+    scale = max(w, h) / max(
+        max(x for x, _ in p_outer) - min(x for x, _ in p_outer),
+        max(y for _, y in p_outer) - min(y for _, y in p_outer),
+        1e-6,
+    )
+    # place paper below
+    py0 = maxy + 18
+    pcx = 0.5 * (min(x for x, _ in p_outer) + max(x for x, _ in p_outer))
+    pcy = 0.5 * (min(y for _, y in p_outer) + max(y for _, y in p_outer))
 
+    def pscaled(pts):
+        return [((x - pcx) * scale + (minx + maxx) / 2, (y - pcy) * scale + py0 + h * 0.55) for x, y in pts]
 
-def _write_device_svg(path, optical: DiodeGeometry, paper: DiodeGeometry, report) -> None:
-    """Readable device-scale schematic (optical) + magnified paper overlay."""
-    och = build_tesla_channel_polygon(optical)
-    oisl = build_tesla_island_polygons(optical)
-    pch = build_tesla_channel_polygon(paper)
-    pislands = build_tesla_island_polygons(paper)
-
-    # Optical panel in µm coordinates, padded.
-    xs = [p[0] for p in och] + [p[0] for isl in oisl for p in isl]
-    ys = [p[1] for p in och] + [p[1] for isl in oisl for p in isl]
-    minx, maxx = min(xs) - 15, max(xs) + 15
-    miny, maxy = -optical.channel_um / 2 - 18, optical.channel_um / 2 + 22
-    w = maxx - minx
-    # Paper panel: ×25 so 150 nm features are visible
-    scale = 25.0
-    py0 = maxy + 28
-    pscaled = [(x * scale + minx, y * scale + py0 + 40) for x, y in pch]
-    pisl_s = [[(x * scale + minx, y * scale + py0 + 40) for x, y in isl] for isl in pislands]
-    pxs = [p[0] for p in pscaled]
-    pys = [p[1] for p in pscaled]
-    total_h = max(pys) - miny + 50
-    total_w = max(max(pxs) - minx, w) + 30
-
+    po, ph = pscaled(p_outer), pscaled(p_hole)
+    pys = [p[1] for p in po]
+    total_h = max(pys) - miny + 40
+    d_o = "M " + " L ".join(f"{x:.3f},{y:.3f}" for x, y in o_outer) + " Z"
+    d_h = "M " + " L ".join(f"{x:.3f},{y:.3f}" for x, y in o_hole) + " Z"
+    d_po = "M " + " L ".join(f"{x:.3f},{y:.3f}" for x, y in po) + " Z"
+    d_ph = "M " + " L ".join(f"{x:.3f},{y:.3f}" for x, y in ph) + " Z"
     parts = [
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{minx-5} {miny-22} {total_w} {total_h}" width="1100" height="720">',
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{minx-5} {miny-18} {w+20} {total_h}" width="1100" height="780">',
         "<style>text{font-family:IBM Plex Mono,ui-monospace,Menlo,monospace;fill:#14212b}</style>",
-        f'<rect x="{minx-5}" y="{miny-22}" width="{total_w}" height="{total_h}" fill="#eef3f6"/>',
-        f'<text x="{minx}" y="{miny-10}" font-size="5.2" font-weight="700">uMLA device — Tesla funnel, neck {optical.neck_um:.1f} µm (min feature)</text>',
-        _poly_svg(och, fill="#2f6f8f", stroke="#0f2a38", stroke_width="0.35"),
-    ]
-    for isl in oisl:
-        parts.append(_poly_svg(isl, fill="#eef3f6", stroke="#0f2a38", stroke_width="0.3"))
-    # Dimension callouts
-    neck_x = optical.lead_length_um + optical.stage_length_um * 0.78
-    parts += [
-        f'<line x1="{neck_x}" y1="{-optical.neck_um/2}" x2="{neck_x}" y2="{optical.neck_um/2}" stroke="#b33b1a" stroke-width="0.45"/>',
-        f'<text x="{neck_x+1.5}" y="{-optical.neck_um/2-1.2}" font-size="3.2" fill="#b33b1a">d_neck = {optical.neck_um:.1f} µm</text>',
-        f'<line x1="{optical.lead_length_um}" y1="{optical.channel_um/2+4}" x2="{optical.lead_length_um+optical.stage_length_um}" y2="{optical.channel_um/2+4}" stroke="#1f4d3a" stroke-width="0.35"/>',
-        f'<text x="{optical.lead_length_um}" y="{optical.channel_um/2+8}" font-size="3" fill="#1f4d3a">stage L = {optical.stage_length_um:.0f} µm · d_ch = {optical.channel_um:.0f} µm · {optical.n_stages} stages</text>',
-        f'<text x="{minx}" y="{py0+8}" font-size="4.5" font-weight="700">Paper FESEM reference ×{scale:.0f} — true neck {paper.neck_um*1000:.0f} nm (e-beam only)</text>',
-        _poly_svg(pscaled, fill="#6f8fa3", stroke="#0f2a38", stroke_width="0.7"),
-    ]
-    for isl in pisl_s:
-        parts.append(_poly_svg(isl, fill="#eef3f6", stroke="#0f2a38", stroke_width="0.5"))
-    parts += [
-        f'<text x="{minx}" y="{max(pys)+14}" font-size="3.4" fill="#b33b1a">Paper CDs: neck ~150–175 nm · d_ch ~2 µm · L/stage ~2–3 µm · λ_MFP ~0.7 µm</text>',
-        f'<text x="{minx}" y="{max(pys)+20}" font-size="3.2">Verdict {report["verdict"]}: optical body printable; ballistic paper neck is not.</text>',
+        f'<rect x="{minx-5}" y="{miny-18}" width="{w+20}" height="{total_h}" fill="#eef3f6"/>',
+        f'<text x="{minx}" y="{miny-8}" font-size="4.8" font-weight="700">uMLA SI Fig S2 comb — 12 teeth / 4 arms · min feature {optical.min_feature_um:.1f} µm</text>',
+        f'<path d="{d_o} {d_h}" fill="#2f6f8f" fill-rule="evenodd" stroke="#0f2a38" stroke-width="0.35"/>',
+        f'<text x="{minx}" y="{py0+6}" font-size="4.2" font-weight="700">Paper SI reference (Device #1: neck {paper.neck_um*1000:.0f} nm, channel {paper.channel_um*1000:.0f} nm) — e-beam</text>',
+        f'<path d="{d_po} {d_ph}" fill="#6f8fa3" fill-rule="evenodd" stroke="#0f2a38" stroke-width="0.5"/>',
+        f'<text x="{minx}" y="{max(pys)+12}" font-size="3.3" fill="#b33b1a">Verdict {report["verdict"]}: {report["detail"][:140]}</text>',
         "</svg>",
     ]
-    with open(path, "w") as f:
-        f.write("\n".join(parts))
+    Path(path).write_text("\n".join(parts))
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     argv = list(argv or sys.argv[1:])
-    out = argv[0] if argv else os.path.join(
-        os.path.dirname(os.path.abspath(__file__)),
-        "graphene_diode_umla_out",
+    out = argv[0] if argv else os.environ.get(
+        "GD_UMLA_OUT",
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "graphene_diode_umla_out"),
     )
-    # Prefer Project store path when provided via env
-    store_default = os.environ.get("GD_UMLA_OUT")
-    if store_default:
-        out = store_default
     meta = create_diode_chip(out)
-    print(json.dumps({"verdict": meta["feasibility"]["verdict"], "artifacts": meta["artifacts"]}, indent=2))
+    print(json.dumps({"verdict": meta["feasibility"]["verdict"],
+                      "geometry": meta["feasibility"]["geometry"],
+                      "optical_scale_meta": meta["optical_scale_meta"],
+                      "artifacts": meta["artifacts"]}, indent=2))
     return 0
 
 
