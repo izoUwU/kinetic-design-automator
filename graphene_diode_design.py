@@ -220,11 +220,14 @@ def _comb_keep_region(outer: Poly, hole: Poly, tod) -> "pya.Region":
 
 def si_contact_sites(outer: Poly) -> dict:
     """
-    Paper measurement schematic: 3 Cr/Au edge contacts on graphene
-    (dual left stubs + one shared right tab). Si back-gate is separate.
+    Four Cr/Au takeoffs matching the paper measurement schematic polarity marks:
+      TL (input +), BL (input −), TR (output +), BR (output −).
 
-    Left stubs share an x≈xmin edge but must stay electrically separate in metal:
-    TL lands on the upper vertical tab (y>0), BL on the lower tip (y<0).
+    Graphene landings:
+      - Left: dual stubs (must stay electrically separate in metal).
+      - Right: one graphene tab, but two metal landings on its top & bottom
+        halves (paper marks +/− on the right block).
+    Si back-gate remains a separate terminal.
     """
     xmin = min(p[0] for p in outer)
     xmax = max(p[0] for p in outer)
@@ -235,32 +238,59 @@ def si_contact_sites(outer: Poly) -> dict:
     if not left_top or not left_bot or not right:
         raise ValueError("SI outer polygon missing left stubs or right tab for contacts")
 
-    def yspan(pts: Sequence[Point], margin: float = 0.15) -> Tuple[float, float, float]:
+    def yspan(pts: Sequence[Point], margin: float = 0.1) -> Tuple[float, float, float]:
         y0 = min(p[1] for p in pts) - margin
         y1 = max(p[1] for p in pts) + margin
         return y0, y1, 0.5 * (y0 + y1)
 
     tl_y0, tl_y1, tl_yc = yspan(left_top)
     bl_y0, bl_y1, bl_yc = yspan(left_bot)
-    # Keep TL/BL metal fingers from shorting on the left edge.
-    if tl_y0 < 0.05:
-        tl_y0 = 0.05
-        tl_yc = 0.5 * (tl_y0 + tl_y1)
-    if bl_y1 > -0.05:
-        bl_y1 = -0.05
-        bl_yc = 0.5 * (bl_y0 + bl_y1)
-    r_y0, r_y1, r_yc = yspan(right, margin=0.2)
+    # Never let left metal bands cross y=0 (would short input +/−).
+    tl_y0, tl_yc = max(tl_y0, 0.1), max(tl_yc, 0.55)
+    bl_y1, bl_yc = min(bl_y1, -0.1), min(bl_yc, -0.55)
+
+    r_x_inner = min(p[0] for p in right)
+    r_y0 = min(p[1] for p in right)
+    r_y1 = max(p[1] for p in right)
+    r_mid = 0.5 * (r_y0 + r_y1)
+    # Split right tab into upper / lower landings with a clear metal gap.
+    split = 0.35  # µm half-gap at mid-tab
     return {
         "tl": {"x_tip": xmin, "y0": tl_y0, "y1": tl_y1, "yc": tl_yc},
         "bl": {"x_tip": xmin, "y0": bl_y0, "y1": bl_y1, "yc": bl_yc},
-        "right": {
-            "x_tip": xmax,
-            "x_inner": min(p[0] for p in right),
-            "y0": r_y0,
-            "y1": r_y1,
-            "yc": r_yc,
+        "tr": {
+            "x_tip": xmax, "x_inner": r_x_inner,
+            "y0": r_mid + split, "y1": r_y1, "yc": 0.5 * (r_mid + split + r_y1),
+        },
+        "br": {
+            "x_tip": xmax, "x_inner": r_x_inner,
+            "y0": r_y0, "y1": r_mid - split, "yc": 0.5 * (r_y0 + r_mid - split),
         },
     }
+
+
+def left_lead_extensions(outer: Poly, lead_len_um: float = 8.0, lead_h_um: float = 2.4) -> List[Tuple[float, float, float, float]]:
+    """
+    Clean rectangular graphene leads on the left stubs (fixes the ragged
+    'back part' where metal used to smash into slanted arm geometry).
+    Returns axis-aligned boxes (x0,y0,x1,y1) to union into the keep.
+    """
+    sites = si_contact_sites(outer)
+    boxes = []
+    for key in ("tl", "bl"):
+        s = sites[key]
+        h = max(lead_h_um, 2.0)
+        y0 = s["yc"] - h / 2.0
+        y1 = s["yc"] + h / 2.0
+        # Keep TL/BL leads from touching across y=0.
+        if key == "tl":
+            y0 = max(y0, 0.15)
+        else:
+            y1 = min(y1, -0.15)
+        x1 = s["x_tip"] + 1.5  # slight weld into stub
+        x0 = s["x_tip"] - lead_len_um
+        boxes.append((x0, y0, x1, y1))
+    return boxes
 
 
 def add_edge_contact_metal(
@@ -270,73 +300,76 @@ def add_edge_contact_metal(
     tod,
     pad_um: float = 200.0,
     bus_um: float = 20.0,
-    overlap_um: float = 3.0,
+    overlap_um: float = 2.5,
     tip_clearance_um: float = 60.0,
+    lead_boxes: Sequence[Tuple[float, float, float, float]] | None = None,
 ) -> dict:
     """
-    Place 3 bond pads + buses that land on graphene tips (1D edge contacts).
+    Four bond pads + clean edge-contact fingers (TL, BL, TR, BR).
 
-    Left pads sit west of the stubs and are vertically separated so 200 µm pads
-    do not overlap; each bus jogs to the stub Y and overlaps the graphene keep.
-    Right pad covers the shared right tab (both right arms feed one contact).
+    Fingers land only on rectangular lead / tab landings — not on slanted
+    sawtooth arms — so the contact region does not grow wedge artifacts.
     """
     sites = si_contact_sites(outer)
     bus = max(float(bus_um), 2.0)
     pad = float(pad_um)
     ov = float(overlap_um)
     gap = float(tip_clearance_um)
+    pad_sep = pad + 40.0
 
-    # Vertically separate left bond pads (device stubs are only ~1–2 µm apart).
-    left_pad_sep = pad + 40.0
-    tl_pad_yc = left_pad_sep / 2.0
-    bl_pad_yc = -left_pad_sep / 2.0
+    tl, bl, tr, br = sites["tl"], sites["bl"], sites["tr"], sites["br"]
 
-    tl = sites["tl"]
-    bl = sites["bl"]
-    rt = sites["right"]
-    xmin, xmax = tl["x_tip"], rt["x_tip"]
+    if lead_boxes and len(lead_boxes) >= 2:
+        tl_x0, tl_y0, tl_x1, tl_y1 = lead_boxes[0]
+        bl_x0, bl_y0, bl_x1, bl_y1 = lead_boxes[1]
+        tl_yc = 0.5 * (tl_y0 + tl_y1)
+        bl_yc = 0.5 * (bl_y0 + bl_y1)
+        left_end = min(tl_x0, bl_x0)
+    else:
+        h = 2.4
+        tl_yc, bl_yc = tl["yc"], bl["yc"]
+        tl_y0, tl_y1 = tl_yc - h / 2, tl_yc + h / 2
+        bl_y0, bl_y1 = bl_yc - h / 2, bl_yc + h / 2
+        tl_x0 = bl_x0 = tl["x_tip"] - 8.0
+        tl_x1 = bl_x1 = tl["x_tip"] + 1.5
+        left_end = tl_x0
 
-    # Left contact finger height: cover stub but never cross y=0 (avoids TL↔BL short).
-    tl_h = max(tl["y1"] - tl["y0"], 2.0)
-    tl_fy0 = max(0.08, tl["yc"] - tl_h / 2.0)
-    tl_fy1 = tl_fy0 + tl_h
-    bl_h = max(bl["y1"] - bl["y0"], 2.0)
-    bl_fy1 = min(-0.08, bl["yc"] + bl_h / 2.0)
-    bl_fy0 = bl_fy1 - bl_h
+    def west_contact(pad_yc: float, y0: float, y1: float, yc: float, land_x1: float) -> dict:
+        pad_x1 = left_end - gap
+        pad_x0 = pad_x1 - pad
+        _insert_box(cell, layer, pad_x0, pad_yc - pad / 2, pad_x1, pad_yc + pad / 2, tod)
+        _insert_box(cell, layer, pad_x1 - bus, min(pad_yc, yc) - bus / 2,
+                    pad_x1, max(pad_yc, yc) + bus / 2, tod)
+        # Finger lands on rectangular lead only (height = lead height).
+        _insert_box(cell, layer, pad_x1 - bus, y0, land_x1 + ov, y1, tod)
+        return {"x0": pad_x0, "x1": pad_x1, "yc": pad_yc}
 
-    # --- Top-left: pad → riser → stub finger overlapping graphene ---
-    tl_pad_x1 = xmin - gap
-    tl_pad_x0 = tl_pad_x1 - pad
-    _insert_box(cell, layer, tl_pad_x0, tl_pad_yc - pad / 2, tl_pad_x1, tl_pad_yc + pad / 2, tod)
-    _insert_box(cell, layer, tl_pad_x1 - bus, min(tl_pad_yc, tl["yc"]) - bus / 2,
-                tl_pad_x1, max(tl_pad_yc, tl["yc"]) + bus / 2, tod)
-    _insert_box(cell, layer, tl_pad_x1 - bus, tl_fy0, xmin + ov, tl_fy1, tod)
+    def east_contact(pad_yc: float, site: dict) -> dict:
+        pad_x0 = site["x_tip"] + gap
+        pad_x1 = pad_x0 + pad
+        y0, y1, yc = site["y0"], site["y1"], site["yc"]
+        # Ensure litho-legal finger height without closing the TR/BR gap.
+        if (y1 - y0) < 2.0:
+            mid = yc
+            y0, y1 = mid - 1.0, mid + 1.0
+        _insert_box(cell, layer, pad_x0, pad_yc - pad / 2, pad_x1, pad_yc + pad / 2, tod)
+        _insert_box(cell, layer, pad_x0, min(pad_yc, yc) - bus / 2,
+                    pad_x0 + bus, max(pad_yc, yc) + bus / 2, tod)
+        _insert_box(cell, layer, site["x_inner"] - ov, y0, pad_x0 + bus, y1, tod)
+        return {"x0": pad_x0, "x1": pad_x1, "yc": pad_yc}
 
-    # --- Bottom-left ---
-    bl_pad_x1 = xmin - gap
-    bl_pad_x0 = bl_pad_x1 - pad
-    _insert_box(cell, layer, bl_pad_x0, bl_pad_yc - pad / 2, bl_pad_x1, bl_pad_yc + pad / 2, tod)
-    _insert_box(cell, layer, bl_pad_x1 - bus, min(bl_pad_yc, bl["yc"]) - bus / 2,
-                bl_pad_x1, max(bl_pad_yc, bl["yc"]) + bus / 2, tod)
-    _insert_box(cell, layer, bl_pad_x1 - bus, bl_fy0, xmin + ov, bl_fy1, tod)
-
-    # --- Shared right output: overlaps full right tab, then pad to the east ---
-    r_pad_x0 = xmax + gap
-    r_pad_x1 = r_pad_x0 + pad
-    _insert_box(cell, layer, r_pad_x0, rt["yc"] - pad / 2, r_pad_x1, rt["yc"] + pad / 2, tod)
-    fy0, fy1 = min(rt["y0"], rt["yc"] - bus / 2), max(rt["y1"], rt["yc"] + bus / 2)
-    _insert_box(cell, layer, rt["x_inner"] - ov, fy0, r_pad_x0 + bus, fy1, tod)
-    _insert_box(cell, layer, r_pad_x0, rt["yc"] - bus / 2, r_pad_x0 + bus, rt["yc"] + bus / 2, tod)
-
+    pads = {
+        "tl": west_contact(pad_sep / 2.0, tl_y0, tl_y1, tl_yc, tl_x1),
+        "bl": west_contact(-pad_sep / 2.0, bl_y0, bl_y1, bl_yc, bl_x1),
+        "tr": east_contact(pad_sep / 2.0, tr),
+        "br": east_contact(-pad_sep / 2.0, br),
+    }
     return {
-        "topology": "3 Cr/Au edge contacts + Si back-gate (paper schematic)",
+        "topology": "4 Cr/Au edge contacts (TL/BL input, TR/BR output) + Si back-gate",
         "overlap_um": ov,
         "sites": sites,
-        "pads": {
-            "tl": {"x0": tl_pad_x0, "x1": tl_pad_x1, "yc": tl_pad_yc},
-            "bl": {"x0": bl_pad_x0, "x1": bl_pad_x1, "yc": bl_pad_yc},
-            "right": {"x0": r_pad_x0, "x1": r_pad_x1, "yc": rt["yc"]},
-        },
+        "lead_boxes": [list(b) for b in (lead_boxes or [])],
+        "pads": pads,
     }
 
 
@@ -374,6 +407,11 @@ def create_diode_chip(
     paper_cell = layout.create_cell("COMB_PAPER_REF")
 
     keep = _comb_keep_region(opt_outer, opt_hole, tod)
+    # Clean rectangular left leads (fixes ragged left "back" contact region).
+    lead_boxes = left_lead_extensions(opt_outer, lead_len_um=8.0, lead_h_um=2.4)
+    for x0, y0, x1, y1 in lead_boxes:
+        keep.insert(pya.Box(tod(min(x0, x1)), tod(min(y0, y1)), tod(max(x0, x1)), tod(max(y0, y1))))
+    keep = keep.merged()
     comb.shapes(layers["graphene_keep"]).insert(keep)
     bb = keep.bbox()
     plasma = pya.Region(bb.enlarged(tod(8.0))) - keep
@@ -406,18 +444,18 @@ def create_diode_chip(
     # Place single optical comb at origin
     top.insert(pya.CellInstArray(comb.cell_index(), pya.Trans(0, 0)))
 
-    # Stack / transfer window
-    ox = [p[0] for p in opt_outer]
-    oy = [p[1] for p in opt_outer]
+    # Stack / transfer window (include left lead extensions)
+    ox = [p[0] for p in opt_outer] + [b[0] for b in lead_boxes] + [b[2] for b in lead_boxes]
+    oy = [p[1] for p in opt_outer] + [b[1] for b in lead_boxes] + [b[3] for b in lead_boxes]
     pad_m = 15.0
     _insert_box(top, layers["stack_outline"], min(ox) - pad_m, min(oy) - pad_m,
                 max(ox) + pad_m, max(oy) + pad_m, tod)
 
-    # Metal: 3 Cr/Au edge contacts (paper schematic) landing on graphene tips
+    # Metal: 4 Cr/Au edge contacts (TL/BL input, TR/BR output)
     metal_meta = add_edge_contact_metal(
         top, layers["metal"], opt_outer, tod,
         pad_um=chip.pad_um, bus_um=chip.bus_width_um,
-        overlap_um=3.0, tip_clearance_um=60.0,
+        overlap_um=2.5, tip_clearance_um=60.0, lead_boxes=lead_boxes,
     )
 
     # Paper-scale e-beam reference in corner
@@ -503,9 +541,9 @@ def create_diode_chip(
              "ok_at_2um": True, "detail": "High vacuum (~1e-5 Torr) as in SI methods."},
             {"step": 6, "name": "Metal pads / 1D edge contacts", "tool": "uMLA (pads) / e-beam optional",
              "layer": 2, "ok_at_2um": True,
-             "detail": "Cr/Au 5/50 nm (SI); 3 pads land on dual left stubs + shared right tab; Si back-gate separate."},
+             "detail": "Cr/Au 5/50 nm (SI); 4 pads TL/BL (input) + TR/BR (output) on clean leads/tab; Si back-gate separate."},
             {"step": 7, "name": "Wire bond / package", "tool": "bonder", "layer": None,
-             "ok_at_2um": True, "detail": "Left pads ↔ R; measure left(+) to right pad; Vg to Si."},
+             "ok_at_2um": True, "detail": "Input TL↔BL (antenna/R); output TR↔BR through LPF; Vg to Si."},
         ],
         "metal_contacts": metal_meta,
         "artifacts": {"gds": gds_path, "masks": mask_exports},
@@ -552,37 +590,39 @@ def _write_chip_svg(path, chip: ChipParams, outer: Poly, hole: Poly, report, met
         f'<rect x="{min(xs)-15}" y="{min(ys)-15}" width="{max(xs)-min(xs)+30}" height="{max(ys)-min(ys)+30}" '
         f'fill="#dfece4" stroke="#2f6f4e" stroke-width="4"/>'
     )
-    # Metal first (under graphene draw) so overlap is visible
     pads = metal_meta["pads"]
     sites = metal_meta["sites"]
     pad = chip.pad_um
     bus = chip.bus_width_um
     ov = metal_meta["overlap_um"]
-    for key, color in (("tl", "#c9a227"), ("bl", "#c9a227"), ("right", "#c9a227")):
+    for key in ("tl", "bl", "tr", "br"):
         p = pads[key]
         parts.append(
-            f'<rect x="{p["x0"]}" y="{p["yc"]-pad/2}" width="{pad}" height="{pad}" fill="{color}" opacity="0.95"/>'
+            f'<rect x="{p["x0"]}" y="{p["yc"]-pad/2}" width="{pad}" height="{pad}" fill="#c9a227" opacity="0.95"/>'
         )
-    # fingers overlapping tips
+    for box in metal_meta.get("lead_boxes") or []:
+        x0, y0, x1, y1 = box
+        parts.append(f'<rect x="{x0}" y="{y0}" width="{x1-x0}" height="{y1-y0}" fill="#3f8faf" opacity="0.9"/>')
     parts.append(
-        f'<rect x="{pads["tl"]["x1"]-bus}" y="{sites["tl"]["yc"]-bus/2}" '
-        f'width="{sites["tl"]["x_tip"] - pads["tl"]["x1"] + bus + ov}" height="{bus}" fill="#c9a227"/>'
+        f'<rect x="{pads["tl"]["x1"]-bus}" y="{sites["tl"]["yc"]-max(bus,2)/2}" '
+        f'width="{sites["tl"]["x_tip"] - pads["tl"]["x1"] + bus + ov + 8}" height="{max(bus,2)}" fill="#c9a227"/>'
     )
     parts.append(
-        f'<rect x="{pads["bl"]["x1"]-bus}" y="{sites["bl"]["yc"]-bus/2}" '
-        f'width="{sites["bl"]["x_tip"] - pads["bl"]["x1"] + bus + ov}" height="{bus}" fill="#c9a227"/>'
+        f'<rect x="{pads["bl"]["x1"]-bus}" y="{sites["bl"]["yc"]-max(bus,2)/2}" '
+        f'width="{sites["bl"]["x_tip"] - pads["bl"]["x1"] + bus + ov + 8}" height="{max(bus,2)}" fill="#c9a227"/>'
     )
-    parts.append(
-        f'<rect x="{sites["right"]["x_inner"]-ov}" y="{sites["right"]["y0"]}" '
-        f'width="{pads["right"]["x0"] - sites["right"]["x_inner"] + ov + bus}" '
-        f'height="{sites["right"]["y1"]-sites["right"]["y0"]}" fill="#c9a227"/>'
-    )
+    for rk, pk in (("tr", "tr"), ("br", "br")):
+        s, p = sites[rk], pads[pk]
+        parts.append(
+            f'<rect x="{s["x_inner"]-ov}" y="{s["y0"]}" '
+            f'width="{p["x0"] - s["x_inner"] + ov + bus}" height="{s["y1"]-s["y0"]}" fill="#c9a227"/>'
+        )
     parts.append(
         f'<path d="{d_outer} {d_hole}" fill="#2f6f8f" fill-rule="evenodd" stroke="#0f2a38" stroke-width="1.2"/>'
     )
     parts.append(
         f'<text x="0" y="{S/2-180}" text-anchor="middle" font-size="60">'
-        f'3 Cr/Au edge contacts on stubs/tab · Si back-gate separate</text>'
+        f'4 Cr/Au contacts TL/BL/TR/BR · clean left leads · Si back-gate</text>'
     )
     parts.append("</svg>")
     Path(path).write_text("\n".join(parts))
@@ -620,10 +660,10 @@ def _write_device_svg(path, o_outer, o_hole, p_outer, p_hole, optical, paper, re
         "<style>text{font-family:IBM Plex Mono,ui-monospace,Menlo,monospace;fill:#14212b}</style>",
         f'<rect x="{minx-5}" y="{miny-18}" width="{w+20}" height="{total_h}" fill="#eef3f6"/>',
         f'<text x="{minx}" y="{miny-8}" font-size="4.8" font-weight="700">uMLA SI Fig S2 comb — 12 teeth / 4 arms · min feature {optical.min_feature_um:.1f} µm</text>',
-        # edge-contact fingers (zoom): overlap graphene tips
-        f'<rect x="{sites["tl"]["x_tip"]-4}" y="{sites["tl"]["y0"]}" width="{4+ov}" height="{sites["tl"]["y1"]-sites["tl"]["y0"]}" fill="#c9a227" opacity="0.85"/>',
-        f'<rect x="{sites["bl"]["x_tip"]-4}" y="{sites["bl"]["y0"]}" width="{4+ov}" height="{sites["bl"]["y1"]-sites["bl"]["y0"]}" fill="#c9a227" opacity="0.85"/>',
-        f'<rect x="{sites["right"]["x_inner"]-ov}" y="{sites["right"]["y0"]}" width="{sites["right"]["x_tip"]-sites["right"]["x_inner"]+ov+4}" height="{sites["right"]["y1"]-sites["right"]["y0"]}" fill="#c9a227" opacity="0.85"/>',
+        f'<rect x="{sites["tl"]["x_tip"]-8}" y="{sites["tl"]["yc"]-1.2}" width="{8+ov+1.5}" height="2.4" fill="#c9a227" opacity="0.9"/>',
+        f'<rect x="{sites["bl"]["x_tip"]-8}" y="{sites["bl"]["yc"]-1.2}" width="{8+ov+1.5}" height="2.4" fill="#c9a227" opacity="0.9"/>',
+        f'<rect x="{sites["tr"]["x_inner"]-ov}" y="{sites["tr"]["y0"]}" width="{sites["tr"]["x_tip"]-sites["tr"]["x_inner"]+ov+4}" height="{sites["tr"]["y1"]-sites["tr"]["y0"]}" fill="#c9a227" opacity="0.9"/>',
+        f'<rect x="{sites["br"]["x_inner"]-ov}" y="{sites["br"]["y0"]}" width="{sites["br"]["x_tip"]-sites["br"]["x_inner"]+ov+4}" height="{sites["br"]["y1"]-sites["br"]["y0"]}" fill="#c9a227" opacity="0.9"/>',
         f'<path d="{d_o} {d_h}" fill="#2f6f8f" fill-rule="evenodd" stroke="#0f2a38" stroke-width="0.35"/>',
         f'<text x="{minx}" y="{py0+6}" font-size="4.2" font-weight="700">Paper SI reference (Device #1: neck {paper.neck_um*1000:.0f} nm, channel {paper.channel_um*1000:.0f} nm) — e-beam</text>',
         f'<path d="{d_po} {d_ph}" fill="#6f8fa3" fill-rule="evenodd" stroke="#0f2a38" stroke-width="0.5"/>',
