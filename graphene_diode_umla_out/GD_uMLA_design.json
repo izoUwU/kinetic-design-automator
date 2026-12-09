@@ -48,7 +48,7 @@
     "n_arms": 4,
     "si_table_neck_um": 0.15,
     "si_table_channel_um": 0.9,
-    "left_chevrons": "fig_s2_mild_sweep_backs"
+    "left_chevrons": "fig_s2_three_compact"
   },
   "paper_scale_meta": {
     "um_per_emf_unit": 0.001,
@@ -66,7 +66,7 @@
     "n_arms": 4,
     "si_table_neck_um": 0.15,
     "si_table_channel_um": 0.9,
-    "left_chevrons": "fig_s2_mild_sweep_backs"
+    "left_chevrons": "fig_s2_three_compact"
   },
   "feasibility": {
     "verdict": "CONDITIONAL",
@@ -219,15 +219,15 @@
     }
   },
   "artifacts": {
-    "gds": "/workspace/graphene_diode_umla_out/GD_uMLA_FULL.gds",
+    "gds": "graphene_diode_umla_out/GD_uMLA_FULL.gds",
     "masks": {
-      "ALIGN": "/workspace/graphene_diode_umla_out/GD_uMLA_ALIGN.dxf",
-      "GOLD": "/workspace/graphene_diode_umla_out/GD_uMLA_GOLD.dxf",
-      "PLASMA": "/workspace/graphene_diode_umla_out/GD_uMLA_PLASMA.dxf"
+      "ALIGN": "graphene_diode_umla_out/GD_uMLA_ALIGN.dxf",
+      "GOLD": "graphene_diode_umla_out/GD_uMLA_GOLD.dxf",
+      "PLASMA": "graphene_diode_umla_out/GD_uMLA_PLASMA.dxf"
     },
-    "json": "/workspace/graphene_diode_umla_out/GD_uMLA_design.json",
-    "svg_chip": "/workspace/graphene_diode_umla_out/GD_uMLA_chip.svg",
-    "svg_device": "/workspace/graphene_diode_umla_out/GD_uMLA_device.svg"
+    "json": "graphene_diode_umla_out/GD_uMLA_design.json",
+    "svg_chip": "graphene_diode_umla_out/GD_uMLA_chip.svg",
+    "svg_device": "graphene_diode_umla_out/GD_uMLA_device.svg"
   },
   "comb_polygons_um": {
     "optical_outer": [
@@ -358,24 +358,40 @@
     ],
     "optical_hole": [
       [
-        -4.8199181446111865,
+        -4.0,
         -0.0
       ],
       [
-        -3.399727148703956,
-        1.2783083219645293
+        -2.989085948158254,
+        0.9099590723055935
       ],
       [
-        -3.5034106412005457,
-        0.7899045020463847
+        -3.0409276944065486,
+        0.1296043656207367
       ],
       [
-        -1.849931787175989,
-        1.3506139154160983
+        -2.92087312414734,
+        0.1296043656207367
       ],
       [
-        -1.9536152796725785,
-        0.8608458390177354
+        -1.8703956343792634,
+        0.946793997271487
+      ],
+      [
+        -1.922237380627558,
+        0.1296043656207367
+      ],
+      [
+        -1.8021828103683493,
+        0.1296043656207367
+      ],
+      [
+        -0.7080491132332879,
+        0.9836289222373806
+      ],
+      [
+        -0.7598908594815825,
+        0.1296043656207367
       ],
       [
         -0.040927694406548434,
@@ -390,20 +406,36 @@
         -1.7735334242837653
       ],
       [
-        -1.9536152796725785,
-        -0.8608458390177354
+        -0.7598908594815825,
+        -0.1296043656207367
       ],
       [
-        -1.849931787175989,
-        -1.3506139154160983
+        -0.7080491132332879,
+        -0.9836289222373806
       ],
       [
-        -3.5034106412005457,
-        -0.7899045020463847
+        -1.8021828103683493,
+        -0.1296043656207367
       ],
       [
-        -3.399727148703956,
-        -1.2783083219645293
+        -1.922237380627558,
+        -0.1296043656207367
+      ],
+      [
+        -1.8703956343792634,
+        -0.946793997271487
+      ],
+      [
+        -2.92087312414734,
+        -0.1296043656207367
+      ],
+      [
+        -3.0409276944065486,
+        -0.1296043656207367
+      ],
+      [
+        -2.989085948158254,
+        -0.9099590723055935
       ]
     ]
   }
