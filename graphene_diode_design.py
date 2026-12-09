@@ -137,12 +137,10 @@ def _fix_left_chevron_inclination(hole: Poly) -> Poly:
     for tip_i, flat_i, steep_i in ((1, 2, 0), (13, 12, 14), (4, 5, 3), (10, 9, 11)):
         tip = h[tip_i]
         steep = h[steep_i]
-        flat = h[flat_i]
         ang = math.atan2(steep[1] - tip[1], steep[0] - tip[0])
-        target = -ang  # mirror across horizontal through tip
-        dist = math.hypot(flat[0] - tip[0], flat[1] - tip[1])
-        if dist < 0.25:
-            dist = math.hypot(steep[0] - tip[0], steep[1] - tip[1])
+        # True mirror of the steep edge → isosceles tip (±same angle & length).
+        dist = math.hypot(steep[0] - tip[0], steep[1] - tip[1])
+        target = -ang
         h[flat_i][0] = tip[0] + dist * math.cos(target)
         h[flat_i][1] = tip[1] + dist * math.sin(target)
     return [(p[0], p[1]) for p in h]
