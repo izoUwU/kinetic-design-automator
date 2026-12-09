@@ -104,8 +104,12 @@ UMLA_COMB = CombGeometry(
 class ChipParams:
     boundary_um: float = 8000.0
     boundary_width_um: float = 1.0
-    pad_um: float = 200.0
-    bus_width_um: float = 20.0
+    # Optical comb is ~12×8 µm — keep pads/buses small so they do not collide
+    # or flood the graphene. 40 µm pads remain probeable; 2 µm = uMLA min CD.
+    pad_um: float = 40.0
+    bus_width_um: float = 2.0
+    contact_overlap_um: float = 1.0
+    tip_clearance_um: float = 25.0
     crosshair_length_um: float = 400.0
     crosshair_width_um: float = 10.0
     triangle_um: float = 200.0
@@ -119,6 +123,30 @@ def _emf_bbox(outer: Poly, hole: Poly) -> Tuple[float, float, float, float]:
     return min(xs), min(ys), max(xs), max(ys)
 
 
+def _taper_left_pad(outer: Poly) -> Poly:
+    """
+    Replace the EMF's blunt vertical left edge (90° corners) with a Fig. S2–style
+    left pad: an acute tip pointing left that flares into the two arms.
+
+    The SI plan view left terminal is a tapered/trapezoid tip, not a square stub.
+    """
+    # Original walk: 0,1,2,3,...,28,29,30 with a vertical 90° stub at 1–2.
+    # Replace 29,30,0,1,2 with an acute left tip; keep arm body 3..28.
+    if len(outer) < 31:
+        return outer
+    xmin = min(p[0] for p in outer)
+    tip_x = xmin - 1.2
+    # Fig S2 left pad: sharp tip (~30°), then flare — never a 90° stub.
+    tip = [
+        (xmin + 1.8, -1.45),
+        (tip_x + 2.2, -0.45),
+        (tip_x, 0.0),
+        (tip_x + 2.2, 0.45),
+        (xmin + 1.8, 1.45),
+    ]
+    return tip + list(outer[3:29])
+
+
 def scale_si_polygons(target_min_width_um: float | None = None, nm_per_unit: float = 1.0) -> Tuple[Poly, Poly, dict]:
     """
     Map SI EMF units → µm.
@@ -129,7 +157,7 @@ def scale_si_polygons(target_min_width_um: float | None = None, nm_per_unit: flo
 
     Note: SI Table S2 necks (100–250 nm) are smaller than the schematic's drawn
     min keep (~1.5 µm at 1 nm/unit); the EMF is topology-faithful, not a metrology
-    tracing of the FESEM neck.
+    tracing of the FESEM neck. Left pad is re-tapered to match Fig. S2 (no 90° stub).
     """
     emf_min_um_at_1nm = 1.466
     um_per_unit = nm_per_unit * 1e-3
@@ -143,17 +171,21 @@ def scale_si_polygons(target_min_width_um: float | None = None, nm_per_unit: flo
         return [((x - cx) * um_per_unit, -(y - cy) * um_per_unit) for x, y in pts]
 
     outer, hole = conv(_SI_EMF_OUTER), conv(_SI_EMF_HOLE)
+    outer = _taper_left_pad(outer)
+    xs = [p[0] for p in outer + hole]
+    ys = [p[1] for p in outer + hole]
     meta = {
         "um_per_emf_unit": um_per_unit,
         "target_min_width_um": target_min_width_um,
         "nm_per_emf_unit_base": nm_per_unit,
         "emf_bbox_units": [minx, miny, maxx, maxy],
-        "length_um": (maxx - minx) * um_per_unit,
-        "height_um": (maxy - miny) * um_per_unit,
+        "length_um": max(xs) - min(xs),
+        "height_um": max(ys) - min(ys),
         "n_teeth": 12,
         "n_arms": 4,
         "si_table_neck_um": 0.150,
         "si_table_channel_um": 0.900,
+        "left_pad": "fig_s2_acute_tip",
     }
     return outer, hole, meta
 
@@ -192,7 +224,7 @@ def feasibility_report(paper: CombGeometry, optical: CombGeometry, umla_min_um: 
         ],
         "umla_ok": [
             "Alignment crosshairs (400×10 µm)",
-            "Cr/Au pads (200 µm) and ≥10 µm buslines",
+            "Cr/Au pads (40 µm) and 2 µm contact fingers",
             "Stack transfer window around the comb",
             f"Relaxed optical comb with min feature ≥ {umla_min_um} µm",
         ],
@@ -272,13 +304,16 @@ def add_edge_contact_metal(
     layer,
     outer: Poly,
     tod,
-    pad_um: float = 200.0,
-    bus_um: float = 20.0,
-    overlap_um: float = 2.5,
-    tip_clearance_um: float = 60.0,
+    pad_um: float = 40.0,
+    bus_um: float = 2.0,
+    overlap_um: float = 1.0,
+    tip_clearance_um: float = 25.0,
 ) -> dict:
     """
-    Four Cr/Au bond pads + fingers landing on Fig. S2 Left/Right/Top/Bottom pads.
+    Four small Cr/Au pads + narrow fingers on Fig. S2 L/R/T/B tips.
+
+    Fingers are bus-width only (default 2 µm) and overlap graphene by ~1 µm at
+    the pad midpoints — they must not cover the whole graphene pad or collide.
     """
     sites = si_contact_sites(outer)
     bus = max(float(bus_um), 2.0)
@@ -286,44 +321,41 @@ def add_edge_contact_metal(
     ov = float(overlap_um)
     gap = float(tip_clearance_um)
     L, R, T, B = sites["left"], sites["right"], sites["top"], sites["bottom"]
+    # Keep pad squares from overlapping each other at the corners.
+    min_gap = pad / 2.0 + 5.0
+    if gap < min_gap:
+        gap = min_gap
 
-    # --- LEFT (west of left graphene pad) ---
-    left_h = max(L["y1"] - L["y0"], bus, 2.0)
-    ly0, ly1 = L["yc"] - left_h / 2.0, L["yc"] + left_h / 2.0
+    # --- LEFT: narrow finger into mid left edge ---
     l_pad_x1 = L["x_tip"] - gap
     l_pad_x0 = l_pad_x1 - pad
     _insert_box(cell, layer, l_pad_x0, L["yc"] - pad / 2, l_pad_x1, L["yc"] + pad / 2, tod)
-    _insert_box(cell, layer, l_pad_x1 - bus, ly0, L["x_inner"] + ov, ly1, tod)
+    _insert_box(cell, layer, l_pad_x1, L["yc"] - bus / 2, L["x_tip"] + ov, L["yc"] + bus / 2, tod)
 
-    # --- RIGHT (east of right graphene tab) ---
-    right_h = max(R["y1"] - R["y0"], bus, 2.0)
-    ry0, ry1 = R["yc"] - right_h / 2.0, R["yc"] + right_h / 2.0
-    # Prefer covering the full tab height (still one electrode).
-    ry0, ry1 = min(ry0, R["y0"]), max(ry1, R["y1"])
+    # --- RIGHT: narrow finger into mid right tab edge ---
     r_pad_x0 = R["x_tip"] + gap
     r_pad_x1 = r_pad_x0 + pad
     _insert_box(cell, layer, r_pad_x0, R["yc"] - pad / 2, r_pad_x1, R["yc"] + pad / 2, tod)
-    _insert_box(cell, layer, R["x_inner"] - ov, ry0, r_pad_x0 + bus, ry1, tod)
+    _insert_box(cell, layer, R["x_tip"] - ov, R["yc"] - bus / 2, r_pad_x0, R["yc"] + bus / 2, tod)
 
-    # --- TOP (north of top graphene flat) ---
-    top_w = max(T["x1"] - T["x0"], bus, 2.0)
-    tx0, tx1 = T["xc"] - top_w / 2.0, T["xc"] + top_w / 2.0
+    # --- TOP: narrow finger into mid top flat ---
     t_pad_y0 = T["y_tip"] + gap
     t_pad_y1 = t_pad_y0 + pad
     _insert_box(cell, layer, T["xc"] - pad / 2, t_pad_y0, T["xc"] + pad / 2, t_pad_y1, tod)
-    _insert_box(cell, layer, tx0, T["y_tip"] - ov, tx1, t_pad_y0 + bus, tod)
+    _insert_box(cell, layer, T["xc"] - bus / 2, T["y_tip"] - ov, T["xc"] + bus / 2, t_pad_y0, tod)
 
-    # --- BOTTOM (south of bottom graphene flat) ---
-    bot_w = max(B["x1"] - B["x0"], bus, 2.0)
-    bx0, bx1 = B["xc"] - bot_w / 2.0, B["xc"] + bot_w / 2.0
+    # --- BOTTOM: narrow finger into mid bottom flat ---
     b_pad_y1 = B["y_tip"] - gap
     b_pad_y0 = b_pad_y1 - pad
     _insert_box(cell, layer, B["xc"] - pad / 2, b_pad_y0, B["xc"] + pad / 2, b_pad_y1, tod)
-    _insert_box(cell, layer, bx0, b_pad_y1 - bus, bx1, B["y_tip"] + ov, tod)
+    _insert_box(cell, layer, B["xc"] - bus / 2, b_pad_y1, B["xc"] + bus / 2, B["y_tip"] + ov, tod)
 
     return {
         "topology": "SI Fig S2 bridge: Left/Right/Top/Bottom Cr/Au + Si back-gate",
         "overlap_um": ov,
+        "bus_um": bus,
+        "pad_um": pad,
+        "tip_clearance_um": gap,
         "sites": sites,
         "pads": {
             "left": {"x0": l_pad_x0, "x1": l_pad_x1, "yc": L["yc"]},
@@ -412,7 +444,7 @@ def create_diode_chip(
     metal_meta = add_edge_contact_metal(
         top, layers["metal"], opt_outer, tod,
         pad_um=chip.pad_um, bus_um=chip.bus_width_um,
-        overlap_um=2.5, tip_clearance_um=60.0,
+        overlap_um=chip.contact_overlap_um, tip_clearance_um=chip.tip_clearance_um,
     )
 
     # Paper-scale e-beam reference in corner
@@ -564,30 +596,30 @@ def _write_chip_svg(path, chip: ChipParams, outer: Poly, hole: Poly, report, met
         parts.append(
             f'<rect x="{p["xc"]-pad/2}" y="{p["y0"]}" width="{pad}" height="{pad}" fill="#c9a227" opacity="0.95"/>'
         )
-    # Fingers onto Fig S2 graphene pads
+    # Narrow fingers (bus-width) onto Fig S2 pad midpoints only
     L, R, T, B = sites["left"], sites["right"], sites["top"], sites["bottom"]
     parts.append(
-        f'<rect x="{pads["left"]["x1"]-bus}" y="{L["y0"]}" '
-        f'width="{L["x_inner"] - pads["left"]["x1"] + bus + ov}" height="{L["y1"]-L["y0"]}" fill="#c9a227"/>'
+        f'<rect x="{pads["left"]["x1"]}" y="{L["yc"]-bus/2}" '
+        f'width="{L["x_tip"] - pads["left"]["x1"] + ov}" height="{bus}" fill="#c9a227"/>'
     )
     parts.append(
-        f'<rect x="{R["x_inner"]-ov}" y="{R["y0"]}" '
-        f'width="{pads["right"]["x0"] - R["x_inner"] + ov + bus}" height="{R["y1"]-R["y0"]}" fill="#c9a227"/>'
+        f'<rect x="{R["x_tip"]-ov}" y="{R["yc"]-bus/2}" '
+        f'width="{pads["right"]["x0"] - R["x_tip"] + ov}" height="{bus}" fill="#c9a227"/>'
     )
     parts.append(
-        f'<rect x="{T["x0"]}" y="{T["y_tip"]-ov}" '
-        f'width="{T["x1"]-T["x0"]}" height="{pads["top"]["y0"] - T["y_tip"] + ov + bus}" fill="#c9a227"/>'
+        f'<rect x="{T["xc"]-bus/2}" y="{T["y_tip"]-ov}" '
+        f'width="{bus}" height="{pads["top"]["y0"] - T["y_tip"] + ov}" fill="#c9a227"/>'
     )
     parts.append(
-        f'<rect x="{B["x0"]}" y="{pads["bottom"]["y1"]-bus}" '
-        f'width="{B["x1"]-B["x0"]}" height="{B["y_tip"] - pads["bottom"]["y1"] + bus + ov}" fill="#c9a227"/>'
+        f'<rect x="{B["xc"]-bus/2}" y="{pads["bottom"]["y1"]}" '
+        f'width="{bus}" height="{B["y_tip"] - pads["bottom"]["y1"] + ov}" fill="#c9a227"/>'
     )
     parts.append(
         f'<path d="{d_outer} {d_hole}" fill="#2f6f8f" fill-rule="evenodd" stroke="#0f2a38" stroke-width="1.2"/>'
     )
     parts.append(
         f'<text x="0" y="{S/2-180}" text-anchor="middle" font-size="60">'
-        f'SI Fig S2 · Au on Left/Right/Top/Bottom · exact comb</text>'
+        f'SI Fig S2 · {pad:.0f} µm pads · {bus:.0f} µm fingers · L/R/T/B</text>'
     )
     parts.append("</svg>")
     Path(path).write_text("\n".join(parts))
@@ -625,10 +657,10 @@ def _write_device_svg(path, o_outer, o_hole, p_outer, p_hole, optical, paper, re
         "<style>text{font-family:IBM Plex Mono,ui-monospace,Menlo,monospace;fill:#14212b}</style>",
         f'<rect x="{minx-5}" y="{miny-18}" width="{w+20}" height="{total_h}" fill="#eef3f6"/>',
         f'<text x="{minx}" y="{miny-8}" font-size="4.8" font-weight="700">uMLA SI Fig S2 comb — 12 teeth / 4 arms · min feature {optical.min_feature_um:.1f} µm</text>',
-        f'<rect x="{sites["left"]["x_tip"]-1}" y="{sites["left"]["y0"]}" width="{sites["left"]["x_inner"]-sites["left"]["x_tip"]+1+ov}" height="{sites["left"]["y1"]-sites["left"]["y0"]}" fill="#c9a227" opacity="0.9"/>',
-        f'<rect x="{sites["right"]["x_inner"]-ov}" y="{sites["right"]["y0"]}" width="{sites["right"]["x_tip"]-sites["right"]["x_inner"]+ov+2}" height="{sites["right"]["y1"]-sites["right"]["y0"]}" fill="#c9a227" opacity="0.9"/>',
-        f'<rect x="{sites["top"]["x0"]}" y="{sites["top"]["y_tip"]-ov}" width="{sites["top"]["x1"]-sites["top"]["x0"]}" height="{ov+2}" fill="#c9a227" opacity="0.9"/>',
-        f'<rect x="{sites["bottom"]["x0"]}" y="{sites["bottom"]["y_tip"]-2}" width="{sites["bottom"]["x1"]-sites["bottom"]["x0"]}" height="{ov+2}" fill="#c9a227" opacity="0.9"/>',
+        f'<rect x="{sites["left"]["x_tip"]-2}" y="{sites["left"]["yc"]-1}" width="{2+ov}" height="2" fill="#c9a227" opacity="0.95"/>',
+        f'<rect x="{sites["right"]["x_tip"]-ov}" y="{sites["right"]["yc"]-1}" width="{2+ov}" height="2" fill="#c9a227" opacity="0.95"/>',
+        f'<rect x="{sites["top"]["xc"]-1}" y="{sites["top"]["y_tip"]-ov}" width="2" height="{2+ov}" fill="#c9a227" opacity="0.95"/>',
+        f'<rect x="{sites["bottom"]["xc"]-1}" y="{sites["bottom"]["y_tip"]-2}" width="2" height="{2+ov}" fill="#c9a227" opacity="0.95"/>',
         f'<path d="{d_o} {d_h}" fill="#2f6f8f" fill-rule="evenodd" stroke="#0f2a38" stroke-width="0.35"/>',
         f'<text x="{minx}" y="{py0+6}" font-size="4.2" font-weight="700">Paper SI reference (Device #1: neck {paper.neck_um*1000:.0f} nm, channel {paper.channel_um*1000:.0f} nm) — e-beam</text>',
         f'<path d="{d_po} {d_ph}" fill="#6f8fa3" fill-rule="evenodd" stroke="#0f2a38" stroke-width="0.5"/>',
