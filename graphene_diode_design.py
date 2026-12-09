@@ -123,28 +123,29 @@ def _emf_bbox(outer: Poly, hole: Poly) -> Tuple[float, float, float, float]:
     return min(xs), min(ys), max(xs), max(ys)
 
 
-def _taper_left_pad(outer: Poly) -> Poly:
+def _fix_left_chevron_inclination(hole: Poly) -> Poly:
     """
-    Replace the EMF's blunt vertical left edge (90° corners) with a Fig. S2–style
-    left pad: an acute tip pointing left that flares into the two arms.
-
-    The SI plan view left terminal is a tapered/trapezoid tip, not a square stub.
+    Fig. S2 left nested chevrons / triangles must point left with both edges
+    properly inclined. The EMF tracing left one edge of each tip nearly
+    horizontal (~0–8°); mirror the steep edge (~55–65°) so each tip is a
+    real V, not a flat-backed triangle.
     """
-    # Original walk: 0,1,2,3,...,28,29,30 with a vertical 90° stub at 1–2.
-    # Replace 29,30,0,1,2 with an acute left tip; keep arm body 3..28.
-    if len(outer) < 31:
-        return outer
-    xmin = min(p[0] for p in outer)
-    tip_x = xmin - 1.2
-    # Fig S2 left pad: sharp tip (~30°), then flare — never a 90° stub.
-    tip = [
-        (xmin + 1.8, -1.45),
-        (tip_x + 2.2, -0.45),
-        (tip_x, 0.0),
-        (tip_x + 2.2, 0.45),
-        (xmin + 1.8, 1.45),
-    ]
-    return tip + list(outer[3:29])
+    if len(hole) < 15:
+        return hole
+    h = [list(p) for p in hole]
+    # (tip, flat_neighbor, steep_neighbor)
+    for tip_i, flat_i, steep_i in ((1, 2, 0), (13, 12, 14), (4, 5, 3), (10, 9, 11)):
+        tip = h[tip_i]
+        steep = h[steep_i]
+        flat = h[flat_i]
+        ang = math.atan2(steep[1] - tip[1], steep[0] - tip[0])
+        target = -ang  # mirror across horizontal through tip
+        dist = math.hypot(flat[0] - tip[0], flat[1] - tip[1])
+        if dist < 0.25:
+            dist = math.hypot(steep[0] - tip[0], steep[1] - tip[1])
+        h[flat_i][0] = tip[0] + dist * math.cos(target)
+        h[flat_i][1] = tip[1] + dist * math.sin(target)
+    return [(p[0], p[1]) for p in h]
 
 
 def scale_si_polygons(target_min_width_um: float | None = None, nm_per_unit: float = 1.0) -> Tuple[Poly, Poly, dict]:
@@ -157,7 +158,7 @@ def scale_si_polygons(target_min_width_um: float | None = None, nm_per_unit: flo
 
     Note: SI Table S2 necks (100–250 nm) are smaller than the schematic's drawn
     min keep (~1.5 µm at 1 nm/unit); the EMF is topology-faithful, not a metrology
-    tracing of the FESEM neck. Left pad is re-tapered to match Fig. S2 (no 90° stub).
+    tracing of the FESEM neck. Left nested chevron tips are re-inclined to Fig. S2.
     """
     emf_min_um_at_1nm = 1.466
     um_per_unit = nm_per_unit * 1e-3
@@ -171,7 +172,8 @@ def scale_si_polygons(target_min_width_um: float | None = None, nm_per_unit: flo
         return [((x - cx) * um_per_unit, -(y - cy) * um_per_unit) for x, y in pts]
 
     outer, hole = conv(_SI_EMF_OUTER), conv(_SI_EMF_HOLE)
-    outer = _taper_left_pad(outer)
+    # Keep blunt 90° left pad from EMF; fix the two left triangle/chevron inclinations.
+    hole = _fix_left_chevron_inclination(hole)
     xs = [p[0] for p in outer + hole]
     ys = [p[1] for p in outer + hole]
     meta = {
@@ -185,7 +187,7 @@ def scale_si_polygons(target_min_width_um: float | None = None, nm_per_unit: flo
         "n_arms": 4,
         "si_table_neck_um": 0.150,
         "si_table_channel_um": 0.900,
-        "left_pad": "fig_s2_acute_tip",
+        "left_chevrons": "symmetric_inclination",
     }
     return outer, hole, meta
 
