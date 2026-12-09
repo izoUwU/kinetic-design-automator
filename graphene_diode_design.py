@@ -58,10 +58,13 @@ _SI_EMF_OUTER: Poly = [
     (4800, 5672), (3101, 5672), (3101, 4976), (4936, 4173), (584, 3719),
     (615, 2810),
 ]
+# Diamond aperture hole. Left nested chevrons rebuilt from SI Fig. S2 plan
+# (single centerline tip, ±40° leading edges, vertical backs) — the EMF trace
+# had two offset tips with one nearly-horizontal edge each and did not match.
 _SI_EMF_HOLE: Poly = [
-    (2647, 3794), (2207, 3007), (2768, 3082), (3769, 3931), (3374, 3158),
-    (3981, 3234), (5044, 4132), (8135, 2795), (5042, 1492), (3890, 2386),
-    (3435, 2446), (3784, 1719), (2768, 2537), (2192, 2567), (2647, 1901),
+    (1539, 2832), (2580, 1959), (2624, 2583), (3716, 1799), (3760, 2444),
+    (5042, 1492), (8135, 2795), (5044, 4132), (3760, 3221), (3716, 3866),
+    (2624, 3081), (2580, 3705),
 ]
 
 
@@ -123,29 +126,6 @@ def _emf_bbox(outer: Poly, hole: Poly) -> Tuple[float, float, float, float]:
     return min(xs), min(ys), max(xs), max(ys)
 
 
-def _fix_left_chevron_inclination(hole: Poly) -> Poly:
-    """
-    Only the leftmost pair of nested tip triangles need re-inclination.
-    EMF tracing left one edge of each outer tip nearly horizontal (~0–8°);
-    mirror the steep edge so those two tips are real Vs. Leave the inner
-    left tips (4/10) untouched — their EMF geometry is correct.
-    """
-    if len(hole) < 15:
-        return hole
-    h = [list(p) for p in hole]
-    # (tip, flat_neighbor, steep_neighbor) — outermost left tips only
-    for tip_i, flat_i, steep_i in ((1, 2, 0), (13, 12, 14)):
-        tip = h[tip_i]
-        steep = h[steep_i]
-        ang = math.atan2(steep[1] - tip[1], steep[0] - tip[0])
-        # True mirror of the steep edge → isosceles tip (±same angle & length).
-        dist = math.hypot(steep[0] - tip[0], steep[1] - tip[1])
-        target = -ang
-        h[flat_i][0] = tip[0] + dist * math.cos(target)
-        h[flat_i][1] = tip[1] + dist * math.sin(target)
-    return [(p[0], p[1]) for p in h]
-
-
 def scale_si_polygons(target_min_width_um: float | None = None, nm_per_unit: float = 1.0) -> Tuple[Poly, Poly, dict]:
     """
     Map SI EMF units → µm.
@@ -155,8 +135,8 @@ def scale_si_polygons(target_min_width_um: float | None = None, nm_per_unit: flo
     (used for the uMLA-relaxed mask where min feature must be ≥ 2 µm).
 
     Note: SI Table S2 necks (100–250 nm) are smaller than the schematic's drawn
-    min keep (~1.5 µm at 1 nm/unit); the EMF is topology-faithful, not a metrology
-    tracing of the FESEM neck. Left nested chevron tips are re-inclined to Fig. S2.
+    min keep (~1.5 µm at 1 nm/unit). Left nested chevrons follow Fig. S2 plan
+    (centerline tip, ±40° leading edges, vertical backs); blunt 90° left pad kept.
     """
     emf_min_um_at_1nm = 1.466
     um_per_unit = nm_per_unit * 1e-3
@@ -170,8 +150,6 @@ def scale_si_polygons(target_min_width_um: float | None = None, nm_per_unit: flo
         return [((x - cx) * um_per_unit, -(y - cy) * um_per_unit) for x, y in pts]
 
     outer, hole = conv(_SI_EMF_OUTER), conv(_SI_EMF_HOLE)
-    # Keep blunt 90° left pad from EMF; fix the two left triangle/chevron inclinations.
-    hole = _fix_left_chevron_inclination(hole)
     xs = [p[0] for p in outer + hole]
     ys = [p[1] for p in outer + hole]
     meta = {
@@ -185,7 +163,7 @@ def scale_si_polygons(target_min_width_um: float | None = None, nm_per_unit: flo
         "n_arms": 4,
         "si_table_neck_um": 0.150,
         "si_table_channel_um": 0.900,
-        "left_chevrons": "symmetric_inclination",
+        "left_chevrons": "fig_s2_nested_pm40",
     }
     return outer, hole, meta
 
