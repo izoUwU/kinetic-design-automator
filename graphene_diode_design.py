@@ -58,13 +58,13 @@ _SI_EMF_OUTER: Poly = [
     (4800, 5672), (3101, 5672), (3101, 4976), (4936, 4173), (584, 3719),
     (615, 2810),
 ]
-# Diamond aperture hole. Left nested chevrons rebuilt from SI Fig. S2 plan
-# (single centerline tip, ±40° leading edges, vertical backs) — the EMF trace
-# had two offset tips with one nearly-horizontal edge each and did not match.
+# Diamond aperture hole. Left nested chevrons rebuilt from SI Fig. S2 plan:
+# single centerline tip, ±40° leading edges, trailing edges slanted ~40° off
+# vertical toward the tip (not straight vertical backs).
 _SI_EMF_HOLE: Poly = [
-    (1539, 2832), (2580, 1959), (2624, 2583), (3716, 1799), (3760, 2444),
-    (5042, 1492), (8135, 2795), (5044, 4132), (3760, 3221), (3716, 3866),
-    (2624, 3081), (2580, 3705),
+    (1539, 2832), (2580, 1959), (2156, 2464), (3716, 1155), (3292, 1660),
+    (5042, 1492), (8135, 2795), (5044, 4132), (3292, 4004), (3716, 4509),
+    (2156, 3200), (2580, 3705),
 ]
 
 
@@ -136,7 +136,8 @@ def scale_si_polygons(target_min_width_um: float | None = None, nm_per_unit: flo
 
     Note: SI Table S2 necks (100–250 nm) are smaller than the schematic's drawn
     min keep (~1.5 µm at 1 nm/unit). Left nested chevrons follow Fig. S2 plan
-    (centerline tip, ±40° leading edges, vertical backs); blunt 90° left pad kept.
+    (centerline tip, ±40° leading edges, trailing edges slanted toward tip);
+    blunt 90° left pad kept.
     """
     emf_min_um_at_1nm = 1.466
     um_per_unit = nm_per_unit * 1e-3
@@ -163,7 +164,7 @@ def scale_si_polygons(target_min_width_um: float | None = None, nm_per_unit: flo
         "n_arms": 4,
         "si_table_neck_um": 0.150,
         "si_table_channel_um": 0.900,
-        "left_chevrons": "fig_s2_nested_pm40",
+        "left_chevrons": "fig_s2_nested_slanted_backs",
     }
     return outer, hole, meta
 
