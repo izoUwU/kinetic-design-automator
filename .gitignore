@@ -40,6 +40,9 @@ env/
 *.gds
 *.dxf
 *.stl
+# Keep published graphene diode mask set in-repo
+!graphene_diode_umla_out/
+!graphene_diode_umla_out/**
 
 # Local runtime state and logs
 dhon_gui_state.json

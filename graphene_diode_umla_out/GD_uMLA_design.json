@@ -1,0 +1,401 @@
+{
+  "chip": {
+    "boundary_um": 8000.0,
+    "boundary_width_um": 1.0,
+    "pad_um": 200.0,
+    "bus_width_um": 20.0,
+    "crosshair_length_um": 400.0,
+    "crosshair_width_um": 10.0,
+    "triangle_um": 200.0,
+    "sample_name": "GD_uMLA",
+    "dbu_um": 0.001
+  },
+  "optical_diode": {
+    "name": "umla_relaxed_comb",
+    "neck_um": 2.0,
+    "channel_um": 12.0,
+    "min_feature_um": 2.0,
+    "n_teeth": 12,
+    "n_arms": 4,
+    "diodes_per_channel": 2,
+    "notes": "Uniform scale of SI Fig S2 so min keep width \u2265 2 \u00b5m (uMLA)."
+  },
+  "paper_diode": {
+    "name": "paper_si_figS2",
+    "neck_um": 0.15,
+    "channel_um": 0.9,
+    "min_feature_um": 0.15,
+    "n_teeth": 12,
+    "n_arms": 4,
+    "diodes_per_channel": 2,
+    "notes": "SI Table S2 Device #1; Fig S2 diamond/comb outline from mmc1 image2.emf."
+  },
+  "optical_scale_meta": {
+    "um_per_emf_unit": 0.001364256480218281,
+    "target_min_width_um": 2.0,
+    "nm_per_emf_unit_base": 1.0,
+    "emf_bbox_units": [
+      584,
+      -8,
+      9560,
+      5672
+    ],
+    "length_um": 12.245566166439291,
+    "height_um": 7.748976807639837,
+    "n_teeth": 12,
+    "n_arms": 4,
+    "si_table_neck_um": 0.15,
+    "si_table_channel_um": 0.9
+  },
+  "paper_scale_meta": {
+    "um_per_emf_unit": 0.001,
+    "target_min_width_um": null,
+    "nm_per_emf_unit_base": 1.0,
+    "emf_bbox_units": [
+      584,
+      -8,
+      9560,
+      5672
+    ],
+    "length_um": 8.976,
+    "height_um": 5.68,
+    "n_teeth": 12,
+    "n_arms": 4,
+    "si_table_neck_um": 0.15,
+    "si_table_channel_um": 0.9
+  },
+  "feasibility": {
+    "verdict": "CONDITIONAL",
+    "umla_min_feature_um": 2.0,
+    "lambda_mfp_um": 0.8,
+    "paper_neck_um": 0.15,
+    "paper_channel_um": 0.9,
+    "optical_neck_um": 2.0,
+    "optical_channel_um": 12.0,
+    "paper_printable_on_umla": false,
+    "optical_meets_ballistic_criterion": false,
+    "geometry": "SI Fig S2 Tesla-comb / diamond aperture \u2014 12 teeth on 4 arms",
+    "detail": "SI Fig S2 diamond/comb topology can be printed optically if neck/channel are relaxed to \u22652.0 \u00b5m, but paper necks (150\u2013250 nm, channel 900 nm, \u03bb_MFP ~0.8 \u00b5m) still need e-beam.",
+    "needs_ebeam": [
+      "Graphene/hBN comb etch at SI necks (100\u2013250 nm; Device #1 = 150 nm)",
+      "Channel widths 600\u20131500 nm (all < 2 \u00b5m)",
+      "Tooth tip gaps / diamond aperture features \u2272 \u03bb_MFP (~0.8 \u00b5m)"
+    ],
+    "umla_ok": [
+      "Alignment crosshairs (400\u00d710 \u00b5m)",
+      "Cr/Au pads (200 \u00b5m) and \u226510 \u00b5m buslines",
+      "Stack transfer window around the comb",
+      "Relaxed optical comb with min feature \u2265 2.0 \u00b5m"
+    ]
+  },
+  "layers": {
+    "1": "align / fiducials",
+    "2": "metal Cr/Au",
+    "3": "crosshairs overlay",
+    "4": "chip border",
+    "12": "plasma graphene etch",
+    "15": "BN/Gr/BN stack outline / transfer window",
+    "16": "graphene keep (SI Fig S2 comb)"
+  },
+  "process_flow": [
+    {
+      "step": 1,
+      "name": "Alignment marks",
+      "tool": "uMLA / MLA150",
+      "layer": 1,
+      "ok_at_2um": true,
+      "detail": "400\u00d710 \u00b5m crosshairs + triangle on Si/SiO2."
+    },
+    {
+      "step": 2,
+      "name": "Optional coarse metal markers",
+      "tool": "uMLA",
+      "layer": 2,
+      "ok_at_2um": true,
+      "detail": "Optional; SI uses post-etch Cr/Au 5/50 nm edge contacts."
+    },
+    {
+      "step": 3,
+      "name": "hBN / graphene / hBN dry transfer",
+      "tool": "transfer stage",
+      "layer": 15,
+      "ok_at_2um": true,
+      "detail": "SI: hBN 8\u201310 nm; Ar shielding for bubble-free stacks."
+    },
+    {
+      "step": 4,
+      "name": "Plasma etch SI Fig S2 comb",
+      "tool": "uMLA (relaxed) or e-beam (paper)",
+      "layer": 12,
+      "ok_at_2um": "conditional",
+      "detail": "Paper neck 150 nm / channel 900 nm \u2192 e-beam + RIE. Optical min feature 2.0 \u00b5m."
+    },
+    {
+      "step": 5,
+      "name": "Vacuum edge clean / anneal",
+      "tool": "vacuum",
+      "layer": null,
+      "ok_at_2um": true,
+      "detail": "High vacuum (~1e-5 Torr) as in SI methods."
+    },
+    {
+      "step": 6,
+      "name": "Metal pads / 1D edge contacts",
+      "tool": "uMLA (pads) / e-beam optional",
+      "layer": 2,
+      "ok_at_2um": true,
+      "detail": "Cr/Au 5/50 nm (SI); 3 pads land on dual left stubs + shared right tab; Si back-gate separate."
+    },
+    {
+      "step": 7,
+      "name": "Wire bond / package",
+      "tool": "bonder",
+      "layer": null,
+      "ok_at_2um": true,
+      "detail": "Left pads \u2194 R; measure left(+) to right pad; Vg to Si."
+    }
+  ],
+  "metal_contacts": {
+    "topology": "3 Cr/Au edge contacts + Si back-gate (paper schematic)",
+    "overlap_um": 3.0,
+    "sites": {
+      "tl": {
+        "x_tip": -6.1227830832196455,
+        "y0": 1.0791950886766712,
+        "y1": 1.379195088676671,
+        "yc": 1.2291950886766712
+      },
+      "bl": {
+        "x_tip": -6.1227830832196455,
+        "y0": -1.3600954979536153,
+        "y1": -1.0600954979536155,
+        "yc": -1.2100954979536154
+      },
+      "right": {
+        "x_tip": 6.1227830832196455,
+        "x_inner": 4.241473396998636,
+        "y0": -1.9462482946793997,
+        "y1": 2.0076398362892225,
+        "yc": 0.03069577080491137
+      }
+    },
+    "pads": {
+      "tl": {
+        "x0": -266.12278308321964,
+        "x1": -66.12278308321964,
+        "yc": 120.0
+      },
+      "bl": {
+        "x0": -266.12278308321964,
+        "x1": -66.12278308321964,
+        "yc": -120.0
+      },
+      "right": {
+        "x0": 66.12278308321964,
+        "x1": 266.12278308321964,
+        "yc": 0.03069577080491137
+      }
+    }
+  },
+  "artifacts": {
+    "gds": "/workspace/graphene_diode_umla_out/GD_uMLA_FULL.gds",
+    "masks": {
+      "ALIGN": "/workspace/graphene_diode_umla_out/GD_uMLA_ALIGN.dxf",
+      "GOLD": "/workspace/graphene_diode_umla_out/GD_uMLA_GOLD.dxf",
+      "PLASMA": "/workspace/graphene_diode_umla_out/GD_uMLA_PLASMA.dxf"
+    },
+    "json": "/workspace/graphene_diode_umla_out/GD_uMLA_design.json",
+    "svg_chip": "/workspace/graphene_diode_umla_out/GD_uMLA_chip.svg",
+    "svg_device": "/workspace/graphene_diode_umla_out/GD_uMLA_device.svg"
+  },
+  "comb_polygons_um": {
+    "optical_outer": [
+      [
+        -4.860845839017736,
+        0.030013642564802184
+      ],
+      [
+        -6.100954979536152,
+        0.030013642564802184
+      ],
+      [
+        -6.100954979536152,
+        1.2291950886766712
+      ],
+      [
+        -0.22646657571623466,
+        1.8894952251023192
+      ],
+      [
+        -2.8130968622100956,
+        3.0272851296043655
+      ],
+      [
+        -2.8130968622100956,
+        3.8744884038199183
+      ],
+      [
+        -0.3096862210095498,
+        3.8744884038199183
+      ],
+      [
+        1.3042291950886766,
+        1.4351978171896316
+      ],
+      [
+        1.0354706684856754,
+        2.57162346521146
+      ],
+      [
+        1.7789904502046385,
+        2.282401091405184
+      ],
+      [
+        2.751705320600273,
+        0.8362892223738063
+      ],
+      [
+        2.52387448840382,
+        1.9727148703956343
+      ],
+      [
+        3.248294679399727,
+        1.6425648021828103
+      ],
+      [
+        4.241473396998636,
+        0.21691678035470668
+      ],
+      [
+        4.241473396998636,
+        1.8076398362892223
+      ],
+      [
+        6.1227830832196455,
+        1.8076398362892223
+      ],
+      [
+        6.1227830832196455,
+        -1.7462482946793998
+      ],
+      [
+        4.241473396998636,
+        -1.7462482946793998
+      ],
+      [
+        4.241473396998636,
+        -0.1145975443383356
+      ],
+      [
+        3.2073669849931785,
+        -1.684856753069577
+      ],
+      [
+        2.5034106412005457,
+        -1.9740791268758526
+      ],
+      [
+        2.7107776261937246,
+        -0.7967257844474761
+      ],
+      [
+        1.8212824010914053,
+        -2.242837653478854
+      ],
+      [
+        1.1173260572987722,
+        -2.5934515688949524
+      ],
+      [
+        1.3042291950886766,
+        -1.3751705320600274
+      ],
+      [
+        -0.3710777626193724,
+        -3.8744884038199183
+      ],
+      [
+        -2.688949522510232,
+        -3.8744884038199183
+      ],
+      [
+        -2.688949522510232,
+        -2.9249658935879945
+      ],
+      [
+        -0.1855388813096862,
+        -1.829467939972715
+      ],
+      [
+        -6.1227830832196455,
+        -1.2100954979536154
+      ],
+      [
+        -6.080491132332878,
+        0.030013642564802184
+      ]
+    ],
+    "optical_hole": [
+      [
+        -3.3083219645293314,
+        -1.3124147339699863
+      ],
+      [
+        -3.908594815825375,
+        -0.23874488403819918
+      ],
+      [
+        -3.1432469304229196,
+        -0.34106412005457026
+      ],
+      [
+        -1.7776261937244202,
+        -1.499317871759891
+      ],
+      [
+        -2.3165075034106413,
+        -0.44474761255115963
+      ],
+      [
+        -1.4884038199181446,
+        -0.548431105047749
+      ],
+      [
+        -0.03819918144611187,
+        -1.7735334242837653
+      ],
+      [
+        4.1787175989085945,
+        0.0504774897680764
+      ],
+      [
+        -0.040927694406548434,
+        1.8281036834924966
+      ],
+      [
+        -1.6125511596180082,
+        0.6084583901773534
+      ],
+      [
+        -2.233287858117326,
+        0.5266030013642565
+      ],
+      [
+        -1.757162346521146,
+        1.5184174624829467
+      ],
+      [
+        -3.1432469304229196,
+        0.4024556616643929
+      ],
+      [
+        -3.9290586630286493,
+        0.3615279672578445
+      ],
+      [
+        -3.3083219645293314,
+        1.2701227830832196
+      ]
+    ]
+  }
+}
